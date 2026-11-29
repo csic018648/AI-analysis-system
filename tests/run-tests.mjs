@@ -157,13 +157,25 @@ await test('metadata: camera JPEG EXIF parsed', async () => {
 /* ------------------------------ E2E tests ------------------------------ */
 console.log('\nBrowser end-to-end tests');
 const { chromium, devices } = require('playwright');
-const PORT = 8765, PORT_DL = 8766, PORT_FIX = 8767;
+const PORT = 8765, PORT_DL = 8766, PORT_FIX = 8767, PORT_GEM = 8768;
+// Fake Google Gemini API used by the server's built-in AI.
+const gemCapture = {};
+const http0 = await import('node:http');
+const gemSrv = http0.createServer(async (req, res) => {
+  let body = ''; for await (const c of req) body += c;
+  res.setHeader('content-type', 'application/json');
+  if (req.method === 'GET' && req.url.startsWith('/v1beta/models')) {
+    return res.end(JSON.stringify({ models: ['gemini-2.5-flash', 'gemini-3-flash', 'gemini-3-pro', 'gemini-3-flash-lite'].map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) }));
+  }
+  gemCapture.url = req.url; gemCapture.key = req.headers['x-goog-api-key']; gemCapture.body = JSON.parse(body || '{}');
+  res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'ai_generated', ai_probability: 93, confidence: 'high', manipulation_type: 'fully_generated', suspected_generator: 'Sora', summary: 'built-in mock', fake_evidence: [{ title: '手指融合', detail: 'x', category: 'anatomy', frame_index: 2, timestamp: '', box: [0.1, 0.1, 0.2, 0.2], strength: 'strong' }], real_evidence: [], limitations: [], verification_tips: [] }) }] }, finishReason: 'STOP' }] }));
+}).listen(PORT_GEM);
 // App server WITHOUT link downloader (like GitHub Pages)
 const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)], { stdio: 'ignore', env: { ...process.env, YTDLP_PATH: '/nonexistent/yt-dlp' } });
 // App server WITH link downloader (like the Docker / Render deployment)
 let hasYtdlp = true;
 try { execFileSync('yt-dlp', ['--version']); } catch { hasYtdlp = false; }
-const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100' } });
+const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100', GEMINI_API_KEY: 'server-test-key', GEMINI_BASE: `http://127.0.0.1:${PORT_GEM}` } });
 // A plain file host standing in for a social-media site
 const http = await import('node:http');
 const POST_HTML = `<!doctype html><html><head><meta property="og:site_name" content="Instagram">
@@ -443,6 +455,36 @@ await test('downloader API: login-walled post falls back to page preview (cover 
   assert.match(j.info.description, /#sora/);
 });
 
+await test('BUILT-IN AI: user without any key gets real AI analysis of a shared link', async () => {
+  const h = await (await fetch(URL_DL + 'api/health')).json();
+  assert.equal(h.ai?.model, 'gemini-3-flash');
+  const { ctx, page, errors } = await newPage({ mobile: true });
+  await page.goto(URL_DL + '?url=' + encodeURIComponent(FIX_URL));
+  await page.waitForSelector('#report:not([hidden]) .model-card', { timeout: 90000 });
+  assert.match(await page.textContent('.model-card'), /TruthLens AI/);
+  assert.match(await page.textContent('.verdict-label'), /AI 生成/);
+  assert.equal(gemCapture.key, 'server-test-key');
+  assert.match(gemCapture.url, /gemini-3-flash:generateContent/);
+  const parts = gemCapture.body.contents[0].parts;
+  assert.ok(parts[0].inlineData?.mimeType === 'video/mp4', 'server attached the downloaded video');
+  assert.ok(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length >= 6, 'frames sent too');
+  assert.ok(await page.locator('.model-card .pill', { hasText: /完整影片/ }).count() === 1);
+  await page.screenshot({ path: path.join(OUT, 'mobile-builtin-ai.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('NO AI at all: report says it cannot judge instead of a fake 50%', async () => {
+  const { ctx, page } = await newPage();
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'clip.webm'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 30000 });
+  assert.match(await page.textContent('.verdict-label'), /無法判斷/);
+  assert.match(await page.textContent('.gauge'), /—/);
+  await ctx.close();
+});
+
 await test('NO API KEY: shared link still analyzed (basic check + post AI disclosure)', async () => {
   const { ctx, page, errors } = await newPage({ mobile: true });
   await page.goto(URL_DL + '?url=' + encodeURIComponent(`http://127.0.0.1:${PORT_FIX}/post.html`));
@@ -582,6 +624,6 @@ if (process.env.TRUTHLENS_LIVE && process.env.ANTHROPIC_API_KEY) {
 }
 
 await browser.close();
-srv.kill(); srvDl.kill(); fixSrv.close();
+srv.kill(); srvDl.kill(); fixSrv.close(); gemSrv.close();
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

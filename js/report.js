@@ -11,11 +11,14 @@ const STRENGTH_ORDER = { strong: 0, moderate: 1, weak: 2 };
 
 export function verdictClass(mode, verdict) {
   if (mode === 'text') return ({ false: 'ai', likely_false: 'ai', misleading: 'warn', uncertain: 'warn', likely_true: 'real', true: 'real' })[verdict] || 'warn';
-  return ({ ai_generated: 'ai', likely_ai: 'ai', uncertain: 'warn', likely_real: 'real', real: 'real' })[verdict] || 'warn';
+  return ({ ai_generated: 'ai', likely_ai: 'ai', uncertain: 'warn', likely_real: 'real', real: 'real', not_analyzed: 'none' })[verdict] || 'warn';
 }
 
 function gauge(value, cls, label) {
   const r = 52, c = 2 * Math.PI * r;
+  if (value == null) {
+    return `<div class="gauge"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="12"/></svg><div class="num"><b>—</b><span>${esc(label)}</span></div></div>`;
+  }
   const color = cls === 'ai' ? 'var(--ai)' : cls === 'real' ? 'var(--real)' : 'var(--warn)';
   return `<div class="gauge" aria-label="${esc(label)} ${value}%">
     <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="12"/>
@@ -231,7 +234,7 @@ export function toMarkdown(rep, t) {
   if (rep.notice) L.push(`- ⚠️ ${t({ noVideo: 'noticeNoVideo', noVideoBasic: 'noticeNoVideoBasic', coverOnly: 'noticeCoverOnly' }[rep.notice.type] || 'noticeThumbOnly')}`);
   L.push(`- ${t('date')}: ${new Date(rep.createdAt).toLocaleString()}`);
   L.push(`- ${t('verdictTitle')}: **${t((mode === 'text' ? 'tv_' : 'v_') + c.verdict)}**`);
-  L.push(`- ${mode === 'text' ? t('credibility') : t('aiProb')}: ${mode === 'text' ? c.credibility : c.ai_probability}%`);
+  L.push(`- ${mode === 'text' ? t('credibility') : t('aiProb')}: ${(mode === 'text' ? c.credibility : c.ai_probability) ?? '—'}%`);
   L.push(`- ${t('confidence')}: ${t('conf_' + c.confidence)}`);
   L.push('');
   for (const s of c.summaries) L.push(`> ${s.who ? `**${s.who}**: ` : ''}${s.text}`);

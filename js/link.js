@@ -91,7 +91,7 @@ export async function fetchViaService(base, token, url, signal) {
   if (!fr.ok) throw new LinkError('DOWNLOAD_FAILED', 'file ' + fr.status);
   const blob = await fr.blob();
   const file = new File([blob], j.name || 'video.mp4', { type: j.mime || blob.type });
-  return { file, info: j.info || {}, kind: j.kind, coverOnly: !!j.coverOnly, fallbackFrom: j.fallbackFrom || null };
+  return { file, info: j.info || {}, kind: j.kind, coverOnly: !!j.coverOnly, fallbackFrom: j.fallbackFrom || null, fileId: j.fileId || null };
 }
 
 /** Try to download a direct media URL from the browser (works only if the host allows CORS). */

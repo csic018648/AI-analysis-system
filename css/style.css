@@ -184,6 +184,7 @@ textarea:focus, input:focus, select:focus { outline: none; border-color: var(--a
 .verdict-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--vc, var(--muted)); }
 .verdict-card.ai { --vc: var(--ai); background: linear-gradient(180deg, var(--ai-soft), var(--card) 60%); }
 .verdict-card.warn { --vc: var(--warn); background: linear-gradient(180deg, var(--warn-soft), var(--card) 60%); }
+.verdict-card.none { --vc: var(--muted); }
 .verdict-card.real { --vc: var(--real); background: linear-gradient(180deg, var(--real-soft), var(--card) 60%); }
 .verdict-top { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
 .gauge { width: 118px; height: 118px; flex: none; position: relative; }

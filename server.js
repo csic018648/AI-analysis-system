@@ -17,6 +17,11 @@
 //   YTDLP_PROXY       proxy URL passed to yt-dlp
 //   YTDLP_JS_RUNTIME  JS runtime for yt-dlp's YouTube support, e.g. "node"
 //   ALLOW_PRIVATE     "1" to allow links to private/LAN addresses (testing only)
+//   GEMINI_API_KEY    enables the BUILT-IN AI: app users get Gemini analysis without
+//                     their own key (a free key from https://aistudio.google.com/apikey works)
+//   GEMINI_MODEL      model for the built-in AI (default: newest available "flash" model)
+//   AI_RATE_LIMIT     built-in AI analyses per IP per hour (default 20)
+//   GEMINI_BASE       Gemini API base URL (testing only)
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -37,6 +42,10 @@ const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE === '1';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'truthlens-'));
 const FILE_TTL = 15 * 60 * 1000;
 const MAX_ACTIVE = 2;
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+const AI_RATE = Number(process.env.AI_RATE_LIMIT || 20);
+let geminiModel = process.env.GEMINI_MODEL || '';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -261,7 +270,7 @@ async function downloadLink(rawUrl) {
         const mime = TYPES[path.extname(pv.file)] || 'application/octet-stream';
         files.set(id, { path: pv.file, mime, size, dir, name: 'post-' + id.slice(0, 6) + path.extname(pv.file) });
         setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
-        return { id, kind: pv.kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info: pv.info, coverOnly: pv.coverOnly, fallbackFrom: code };
+        return { id, fileId: id, kind: pv.kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info: pv.info, coverOnly: pv.coverOnly, fallbackFrom: code };
       }
       fs.rmSync(dir, { recursive: true, force: true });
       throw httpError(422, code, detail, pv?.info);
@@ -275,7 +284,7 @@ async function downloadLink(rawUrl) {
   const mime = TYPES[path.extname(p).toLowerCase()] || 'application/octet-stream';
   files.set(id, { path: p, mime, size, dir, name: (info.platform || 'video') + '-' + id.slice(0, 6) + path.extname(p) });
   setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
-  return { id, kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info };
+  return { id, fileId: id, kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info };
 }
 
 /* ------------------------------ HTTP ------------------------------ */
@@ -295,6 +304,86 @@ function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(body);
+}
+
+/* ------------------------------ Built-in AI (Gemini proxy) ------------------------------ */
+
+async function pickGeminiModel() {
+  if (geminiModel || !GEMINI_KEY) return;
+  geminiModel = 'gemini-2.5-flash';
+  try {
+    const r = await fetch(`${GEMINI_BASE}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': GEMINI_KEY }, signal: AbortSignal.timeout(15000) });
+    const j = await r.json();
+    const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
+    const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+    const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
+    geminiModel = flash[0] || flashAny[0] || geminiModel;
+  } catch { /* keep default */ }
+}
+
+const aiHits = new Map();
+function aiRateOk(ip) {
+  const now = Date.now();
+  const arr = (aiHits.get(ip) || []).filter(t => now - t < 3600e3);
+  if (arr.length >= AI_RATE) { aiHits.set(ip, arr); return false; }
+  arr.push(now); aiHits.set(ip, arr);
+  return true;
+}
+
+async function geminiUploadFile(f) {
+  const start = await fetch(`${GEMINI_BASE}/upload/v1beta/files`, {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': GEMINI_KEY, 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(f.size), 'X-Goog-Upload-Header-Content-Type': f.mime, 'content-type': 'application/json',
+    },
+    body: JSON.stringify({ file: { display_name: 'truthlens' } }),
+  });
+  const up = start.headers.get('x-goog-upload-url');
+  if (!up) throw new Error('upload start failed ' + start.status);
+  const res = await fetch(up, { method: 'POST', headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' }, body: fs.readFileSync(f.path) });
+  let file = (await res.json()).file;
+  const t0 = Date.now();
+  while (file && file.state === 'PROCESSING' && Date.now() - t0 < 180e3) {
+    await new Promise(r => setTimeout(r, 2500));
+    file = await (await fetch(`${GEMINI_BASE}/v1beta/${file.name}`, { headers: { 'x-goog-api-key': GEMINI_KEY } })).json();
+  }
+  if (!file || file.state !== 'ACTIVE') throw new Error('video processing failed');
+  return { fileData: { mimeType: f.mime, fileUri: file.uri } };
+}
+
+/** Forward a Gemini generateContent body with the server's key. Optionally attaches a downloaded file. */
+async function builtinGemini(payload) {
+  const body = payload.body;
+  if (!body || !Array.isArray(body.contents) || !body.contents.length) throw httpError(400, 'BAD_REQUEST');
+  // Only allow plain content generation (+ Google Search grounding / URL context).
+  const allowedTools = new Set(['google_search', 'url_context']);
+  if (body.tools && !body.tools.every(tl => Object.keys(tl).every(k => allowedTools.has(k)))) throw httpError(400, 'BAD_REQUEST');
+  const clean = { contents: body.contents, systemInstruction: body.systemInstruction, generationConfig: body.generationConfig, tools: body.tools };
+  let nativeVideo = false;
+  if (payload.fileId && files.has(payload.fileId)) {
+    const f = files.get(payload.fileId);
+    if (/^video\//.test(f.mime)) {
+      try {
+        const part = f.size <= 14 * 1024 * 1024
+          ? { inlineData: { mimeType: f.mime, data: fs.readFileSync(f.path).toString('base64') } }
+          : await geminiUploadFile(f);
+        clean.contents[0].parts = [part, ...(clean.contents[0].parts || [])];
+        nativeVideo = true;
+      } catch { /* frames only */ }
+    }
+  }
+  const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: JSON.stringify(clean), signal: AbortSignal.timeout(280e3),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const code = r.status === 429 ? 'AI_QUOTA' : r.status === 400 ? 'BAD_REQUEST' : r.status === 401 || r.status === 403 ? 'AI_KEY_INVALID' : 'AI_ERROR';
+    throw httpError(r.status === 429 ? 429 : 502, code, j?.error?.message?.slice(0, 300));
+  }
+  j._truthlens = { model: geminiModel, nativeVideo };
+  return j;
 }
 
 function readBody(req, limit = 64 * 1024) {
@@ -317,7 +406,19 @@ async function handleApi(req, res, p) {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (p === 'api/health') {
-    return sendJson(res, 200, { ok: true, service: 'truthlens-fetcher', ytdlp: ytdlpVersion, tokenRequired: !!TOKEN });
+    return sendJson(res, 200, { ok: true, service: 'truthlens-fetcher', ytdlp: ytdlpVersion, tokenRequired: !!TOKEN, ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel } : null });
+  }
+  if (p === 'api/ai' && req.method === 'POST') {
+    if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });
+    if (!GEMINI_KEY) return sendJson(res, 503, { error: 'AI_DISABLED' });
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    if (!aiRateOk(ip)) return sendJson(res, 429, { error: 'RATE_LIMIT' });
+    try {
+      const payload = JSON.parse(await readBody(req, 40 * 1024 * 1024) || '{}');
+      return sendJson(res, 200, await builtinGemini(payload));
+    } catch (e) {
+      return sendJson(res, e.status || 500, { error: e.code || 'AI_ERROR', detail: e.detail || String(e.message).slice(0, 200) });
+    }
   }
   if (p === 'api/fetch' && req.method === 'POST') {
     if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });
@@ -367,7 +468,7 @@ const server = http.createServer(async (req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
-checkYtdlp().then((v) => {
+Promise.all([checkYtdlp(), pickGeminiModel()]).then(([v]) => {
   ytdlpVersion = v;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`\n  TruthLens is running:\n`);
@@ -377,6 +478,7 @@ checkYtdlp().then((v) => {
     }
     console.log(v ? `\n  🔗 Link downloader: ON (yt-dlp ${v})` : `\n  🔗 Link downloader: OFF — install yt-dlp to analyze social-media links (pip install yt-dlp)`);
     if (TOKEN) console.log('  🔒 API token required');
+    console.log(GEMINI_KEY ? `  🤖 Built-in AI: ON (${geminiModel})` : '  🤖 Built-in AI: OFF — set GEMINI_API_KEY to give users AI analysis without their own key');
     console.log('');
   });
 });

@@ -41,22 +41,39 @@ function toast(msg, ms = 3200) {
   toast._t = setTimeout(() => { el.hidden = true; }, ms);
 }
 
+function builtinAvailable() { return !!(state.fetcher?.ai && state.fetcher.ok); }
+
 function configuredIds() {
-  return Object.keys(PROVIDERS).filter(id => isConfigured(id, settings.providers[id]));
+  return Object.keys(PROVIDERS).filter(id => id === 'builtin' ? builtinAvailable() : isConfigured(id, settings.providers[id]));
 }
+
+function ownKeyIds() { return configuredIds().filter(id => id !== 'builtin'); }
+
+function providerCfg(id) {
+  if (id === 'builtin') return { proxy: { base: state.fetcher.base, token: state.fetcher.token, fileId: state.link?.fileId || null }, model: state.fetcher.ai?.model || '' };
+  return settings.providers[id];
+}
+
+const isNative = (id) => !!PROVIDERS[id].nativeVideo;
 
 /* ------------------------------ Model chips ------------------------------ */
 
 function renderChips() {
   const box = $('#modelChips');
   const ids = configuredIds();
+  // Built-in AI is used automatically unless the user has their own key(s) or switched it off.
+  if (builtinAvailable() && !settings.builtinOff && !ownKeyIds().length && !settings.selected.includes('builtin')) settings.selected = [...(settings.selected || []), 'builtin'];
   if (!settings.selected?.length) settings.selected = ids.slice();
-  settings.selected = settings.selected.filter(id => ids.includes(id));
-  if (!settings.selected.length) settings.selected = ids.slice();
+  settings.selected = settings.selected.filter(id => ids.includes(id) || id === 'builtin');
+  if (!settings.selected.some(id => ids.includes(id))) settings.selected = [...new Set([...settings.selected, ...ids.filter(id => id !== 'builtin' || !settings.builtinOff)])];
   $('#setupBanner').hidden = ids.length > 0;
-  box.innerHTML = Object.entries(PROVIDERS).map(([id, p]) => {
-    const cfg = settings.providers[id];
+  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => id !== 'builtin' || builtinAvailable()).map(([id, p]) => {
+    const cfg = providerCfg(id) || {};
     const ok = ids.includes(id);
+    if (id === 'builtin') {
+      const on = settings.selected.includes('builtin');
+      return `<label class="chip ${on ? 'on' : ''}" data-id="builtin" title="${esc(t('builtinTitle'))}"><input type="checkbox" ${on ? 'checked' : ''}/><span>✨ ${esc(t('builtinName'))}</span><span class="m">${esc(t('builtinFree'))}</span></label>`;
+    }
     const on = ok && settings.selected.includes(id);
     return `<label class="chip ${on ? 'on' : ''} ${ok ? '' : 'disabled'}" data-id="${id}">
       <input type="checkbox" ${on ? 'checked' : ''} ${ok ? '' : 'disabled'} />
@@ -135,6 +152,7 @@ function bindEvents() {
     const id = chip.dataset.id;
     const on = e.target.checked;
     settings.selected = on ? [...new Set([...settings.selected, id])] : settings.selected.filter(x => x !== id);
+    if (id === 'builtin') settings.builtinOff = !on;
     chip.classList.toggle('on', on);
     saveSettings(settings);
   });
@@ -253,7 +271,7 @@ function fetcherAvailable() { return !!state.fetcher?.base; }
 function linkPlanText(url, plat) {
   const ids = configuredIds().filter(id => settings.selected.includes(id));
   if (fetcherAvailable()) return t('planFetcher');
-  if (plat.id === 'youtube' && ids.includes('gemini')) return t('planYoutubeGemini');
+  if (plat.id === 'youtube' && ids.some(isNative)) return t('planYoutubeGemini');
   if (isDirectMedia(url)) return t('planDirect');
   return t('planNoFetcher');
 }
@@ -288,16 +306,18 @@ async function probeFetchers(base) {
     const here = new URL('.', location.href).href;
     try {
       const j = await fetcherHealth(here, settings.fetcherToken, 4000);
-      if (!j.ytdlp) throw new Error('no yt-dlp');
-      state.fetcher = { base: here, token: settings.fetcherToken, ok: true, sameOrigin: true };
-      updateFetcherStatus();
+      if (!j.ytdlp && !j.ai) throw new Error('no yt-dlp');
+      state.fetcher = { base: here, token: settings.fetcherToken, ok: true, sameOrigin: true, ai: j.ai || null, ytdlp: !!j.ytdlp };
+      updateFetcherStatus(); renderChips();
       return;
     } catch { /* not served by a TruthLens server */ }
   }
   if (!base) { state.fetcher = null; updateFetcherStatus(); return; }
   // Wake / check the remote downloader in the background (free hosts sleep).
   const f = state.fetcher;
-  fetcherHealth(base, settings.fetcherToken, 75000).then(j => { f.ok = !!j.ytdlp; }, () => { f.ok = false; }).finally(updateFetcherStatus);
+  f.health = fetcherHealth(base, settings.fetcherToken, 75000)
+    .then(j => { f.ok = !!(j.ytdlp || j.ai); f.ai = j.ai || null; f.ytdlp = !!j.ytdlp; }, () => { f.ok = false; })
+    .finally(() => { updateFetcherStatus(); renderChips(); });
 }
 
 async function testFetcher() {
@@ -437,6 +457,10 @@ function errorText(e) {
 
 async function run() {
   if (state.busy) return;
+  if (state.fetcher && state.fetcher.ok === null && state.fetcher.health) {
+    toast(t('fetcherWaking'), 8000);
+    await state.fetcher.health;
+  }
   const ids = configuredIds().filter(id => settings.selected.includes(id));
   if (state.mode === 'media' && !state.file && !state.link) { toast(t('needFile')); return; }
   if (state.mode === 'text') {
@@ -469,12 +493,12 @@ async function run() {
   }
 }
 
-function providerLabel(id) { return `${PROVIDERS[id].icon} ${PROVIDERS[id].name}`; }
+function providerLabel(id) { return id === 'builtin' ? `✨ ${t('builtinName')}` : `${PROVIDERS[id].icon} ${PROVIDERS[id].name}`; }
 
 async function runProviders(ids, buildReq, normalize) {
   const signal = state.abort.signal;
   const tasks = ids.map(async (id) => {
-    const cfg = settings.providers[id];
+    const cfg = providerCfg(id);
     step('p_' + id, 'active');
     try {
       const req = buildReq(id);
@@ -483,11 +507,11 @@ async function runProviders(ids, buildReq, normalize) {
       step('p_' + id, 'done', `${(out.ms / 1000).toFixed(1)}s`);
       let note = '';
       if (out.note) note = t('nativeFallbackNote');
-      return { providerId: id, providerName: PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, sources: out.sources || [], note };
+      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, sources: out.sources || [], note };
     } catch (e) {
       if (e?.code === 'ABORTED') throw e;
       step('p_' + id, 'fail', e.code || '');
-      return { providerId: id, providerName: PROVIDERS[id].name, model: cfg.model, ok: false, errorText: errorText(e) };
+      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: cfg.model, ok: false, errorText: errorText(e) };
     }
   });
   return Promise.all(tasks);
@@ -508,6 +532,7 @@ async function resolveLink(ids) {
       state.fetcher.ok = true; updateFetcherStatus();
       state.link.info = r.info || null;
       state.link.coverOnly = !!r.coverOnly;
+      state.link.fileId = r.fileId || null;
       setFile(r.file, { fromLink: true });
       const extra = r.coverOnly ? t('coverOnlyShort') : `${(r.file.size / 1048576).toFixed(1)} MB`;
       step('link', 'done', extra);
@@ -534,8 +559,8 @@ async function resolveLink(ids) {
   const yid = platform.id === 'youtube' ? youtubeId(url) : null;
   if (yid) {
     const thumb = await youtubeThumb(yid);
-    if (ids.includes('gemini') || thumb) {
-      const extra = ids.includes('gemini') ? t('youtubeViaGemini') : t('thumbOnlyShort');
+    if (ids.some(isNative) || thumb) {
+      const extra = ids.some(isNative) ? t('youtubeViaGemini') : t('thumbOnlyShort');
       step('link', 'done', extra); linkStepDone = [label, extra];
       return { mode: 'youtube', url: canonicalYoutube(yid), thumb, errors };
     }
@@ -569,7 +594,7 @@ async function runMedia(ids) {
 
 async function runYoutube(ids, yt) {
   resetSteps([
-    ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) }) + (id === 'gemini' ? ` (${t('withFullVideo')})` : ` (${t('thumbOnlyShort')})`)]),
+    ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) }) + (isNative(id) ? ` (${t('withFullVideo')})` : ` (${t('thumbOnlyShort')})`)]),
     ['report', t('stepReport')],
   ]);
   const frames = yt.thumb ? [{ index: 1, time: null, thumb: yt.thumb.thumb, dataUrl: yt.thumb.dataUrl }] : [];
@@ -580,7 +605,7 @@ async function runYoutube(ids, yt) {
   const system = mediaSystemPrompt(getLang());
   let thumbUsed = false;
   const results = await runProviders(ids, (id) => {
-    if (id === 'gemini') {
+    if (isNative(id)) {
       return { system, user: mediaUserPrompt({ ...base, nativeVideo: true }), userNative: mediaUserPrompt({ ...base, nativeVideo: true }), schema: MEDIA_SCHEMA, images, videoUrl: yt.url, search: PROVIDERS[id].search && settings.search };
     }
     if (!images.length) throw Object.assign(new Error(''), { code: 'NEED_FETCHER' });
@@ -646,12 +671,12 @@ async function runTextLocal(text, files) {
 async function runMediaFile(ids) {
   const file = state.file;
   const kind = state.kind;
-  const nativeGemini = kind === 'video' && settings.geminiVideo && ids.includes('gemini');
+  const nativeGemini = kind === 'video' && settings.geminiVideo && ids.some(isNative);
   resetSteps([
     ['meta', t('stepMeta')],
     ['frames', kind === 'video' ? t('stepFrames') : t('stepImage')],
     ['pixel', t('stepPixel')],
-    ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) }) + (id === 'gemini' && nativeGemini ? ` (${t('withFullVideo')})` : '')]),
+    ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) }) + (isNative(id) && nativeGemini ? ` (${t('withFullVideo')})` : '')]),
     ['report', t('stepReport')],
   ]);
 
@@ -722,10 +747,10 @@ async function runMediaFile(ids) {
 
   const results = await runProviders(ids, (id) => {
     const supportsSearch = PROVIDERS[id].search && settings.search;
-    if (!images.length && !(id === 'gemini' && nativeGemini)) throw Object.assign(new Error('no frames'), { code: 'DECODE' });
+    if (!images.length && !(isNative(id) && nativeGemini)) throw Object.assign(new Error('no frames'), { code: 'DECODE' });
     return {
       system, user, userNative, schema: MEDIA_SCHEMA, images,
-      videoFile: id === 'gemini' && nativeGemini ? file : null,
+      videoFile: isNative(id) && nativeGemini ? file : null,
       search: supportsSearch,
     };
   }, normalizeMedia);
@@ -767,7 +792,12 @@ function mediaConsensus(results, meta, pixel) {
     p = Math.max(5, Math.min(95, 50 + (meta.score || 0) + (pixel.score || 0)));
     if (!meta.strongAi && !meta.generators?.length && !meta.postAi) p = Math.max(30, Math.min(70, p));
     confidence = meta.strongAi || meta.postAi ? 'medium' : 'low';
-    summaries.push({ who: '', text: t(meta.strongAi || meta.generators?.length || meta.postAi ? 'localOnlyAiSummary' : 'localOnlySummary') });
+    const hasSignal = meta.strongAi || meta.generators?.length || meta.postAi;
+    summaries.push({ who: '', text: t(hasSignal ? 'localOnlyAiSummary' : 'localOnlySummary') });
+    if (!hasSignal) {
+      // Without an AI model nothing looked at the picture: don't pretend with a 50% score.
+      return { verdict: 'not_analyzed', ai_probability: null, confidence: 'low', agreement: 'agree', summaries, manipulation_type: 'unknown', suspected_generator: '', metaOverride: false, localOnly: true };
+    }
   }
   let metaOverride = false;
   if (meta.strongAi && p < 90) { p = 92; metaOverride = true; }
@@ -851,7 +881,7 @@ function onReportClick(e) {
     if (act === 'share') {
       const c = rep.consensus;
       const v = t((rep.mode === 'text' ? 'tv_' : 'v_') + c.verdict);
-      navigator.share({ title: 'TruthLens', text: `${v} — ${rep.mode === 'text' ? t('credibility') : t('aiProb')} ${rep.mode === 'text' ? c.credibility : c.ai_probability}%\n${c.summaries.map(s => s.text).join('\n')}` }).catch(() => {});
+      navigator.share({ title: 'TruthLens', text: `${v} — ${rep.mode === 'text' ? t('credibility') : t('aiProb')} ${(rep.mode === 'text' ? c.credibility : c.ai_probability) ?? '—'}%\n${c.summaries.map(s => s.text).join('\n')}` }).catch(() => {});
     }
     if (act === 'new') {
       $('#report').hidden = true; state.report = null;
@@ -885,7 +915,7 @@ $('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox'
 
 function buildProviderForms() {
   const box = $('#providerForms');
-  box.innerHTML = Object.entries(PROVIDERS).map(([id, p]) => {
+  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => id !== 'builtin').map(([id, p]) => {
     const c = settings.providers[id];
     return `<div class="prov" data-id="${id}">
       <div class="prov-head">
@@ -990,7 +1020,7 @@ async function openHistory() {
   else box.innerHTML = list.map(r => {
     const c = r.consensus;
     const v = t((r.mode === 'text' ? 'tv_' : 'v_') + c.verdict);
-    const val = r.mode === 'text' ? c.credibility : c.ai_probability;
+    const val = (r.mode === 'text' ? c.credibility : c.ai_probability) ?? '—';
     const thumb = r.frames?.[0]?.thumb;
     return `<div class="hist" data-id="${r.id}">${thumb ? `<img src="${thumb}" alt=""/>` : `<img alt="" style="display:flex"/>`}
       <div class="hi"><div class="hn">${r.mode === 'text' ? '📰' : r.kind === 'video' ? '🎬' : '🖼️'} ${esc(r.fileName || '')}</div>

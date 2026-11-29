@@ -4,6 +4,17 @@
 import { parseJsonLoose } from './prompt.js';
 
 export const PROVIDERS = {
+  builtin: {
+    name: 'TruthLens AI',
+    vendor: 'Gemini',
+    icon: '✨',
+    defaultModel: '',
+    models: [],
+    keyUrl: '',
+    search: true,
+    nativeVideo: true,
+    builtin: true,
+  },
   claude: {
     name: 'Claude',
     vendor: 'Anthropic',
@@ -227,10 +238,15 @@ async function geminiUpload(file, key, signal, onStatus) {
 
 async function callGemini(cfg, req, signal) {
   const model = geminiModel(cfg.model);
+  const proxy = cfg.proxy; // built-in AI: the TruthLens server adds its own key
   const parts = [];
   let usedNative = false;
   let nativeNote = '';
-  if (req.videoFile) {
+  if (proxy && proxy.fileId && req.videoFile) {
+    usedNative = true; // the server attaches the video it downloaded
+  } else if (proxy && req.videoFile && req.videoFile.size > GEMINI_INLINE_MAX) {
+    nativeNote = 'video too large for built-in AI upload; frames used';
+  } else if (req.videoFile) {
     try {
       if (req.videoFile.size <= GEMINI_INLINE_MAX) {
         const { fileToBase64 } = await import('./media.js');
@@ -264,6 +280,14 @@ async function callGemini(cfg, req, signal) {
     };
     if (jsonMode && !req.search) body.generationConfig.responseMimeType = 'application/json';
     if (req.search) body.tools = urlContext ? [{ google_search: {} }, { url_context: {} }] : [{ google_search: {} }];
+    if (proxy) {
+      const headers = { 'content-type': 'application/json' };
+      if (proxy.token) headers['x-truthlens-token'] = proxy.token;
+      return doFetch(proxy.base.replace(/\/?$/, '/') + 'api/ai', {
+        method: 'POST', signal, headers,
+        body: JSON.stringify({ body, fileId: usedNative && proxy.fileId ? proxy.fileId : undefined }),
+      });
+    }
     return doFetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST', signal,
       headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.key },
@@ -279,7 +303,9 @@ async function callGemini(cfg, req, signal) {
   const texts = (cand.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text);
   const sources = (cand.groundingMetadata?.groundingChunks || []).map(c => c.web?.uri).filter(Boolean);
   const parsed = parseFromTexts(texts);
-  return { json: parsed, model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote };
+  const meta = data._truthlens || {};
+  if (proxy && proxy.fileId && !meta.nativeVideo) usedNative = false;
+  return { json: parsed, model: meta.model || model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote };
 }
 
 /* ------------------------------ OpenAI & compatible ------------------------------ */
@@ -329,7 +355,7 @@ export async function analyzeWith(providerId, cfg, req, signal) {
   const t0 = performance.now();
   let out;
   if (providerId === 'claude') out = await callClaude(cfg, req, signal);
-  else if (providerId === 'gemini') out = await callGemini(cfg, req, signal);
+  else if (providerId === 'gemini' || providerId === 'builtin') out = await callGemini(cfg, req, signal);
   else out = await callOpenAI(cfg, req, signal, providerId);
   out.ms = Math.round(performance.now() - t0);
   return out;

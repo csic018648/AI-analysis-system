@@ -48,6 +48,19 @@ node server.js
 
 **下載服務的環境變數（選用）**：`FETCH_TOKEN`（設定存取密碼，並在 App 設定填入同樣的值）、`RATE_LIMIT`（每個 IP 每小時次數，預設 30）、`MAX_DURATION`（影片最長秒數，預設 1200）、`YTDLP_COOKIES`、`YTDLP_PROXY`。
 
+## ✨ 內建 AI（使用者免金鑰）
+
+沒有 AI 模型時，App 只能檢查檔案資訊、雜訊統計和貼文文字，**看不出畫面是不是 AI 做的**（報告會明確寫「基本模式無法判斷畫面」）。
+在下載服務設定一把**免費**的 Gemini 金鑰後，所有使用者不需要自己的金鑰，就能讓 Gemini 直接看完整影片（含聲音）做 AI 鑑定：
+
+1. 到 https://aistudio.google.com/apikey 用 Google 帳號免費建立 API 金鑰（不用綁信用卡）。
+2. Render → 你的 truthlens 服務 → **Environment** → **Add Environment Variable**：`GEMINI_API_KEY` = 剛剛的金鑰 → 儲存。
+3. **Manual Deploy → Deploy latest commit**。完成後 App 會自動出現「✨ TruthLens AI（內建・免金鑰）」。
+
+- 預設使用最新的 Gemini Flash 模型（可用 `GEMINI_MODEL` 指定），每個 IP 每小時最多 20 次（`AI_RATE_LIMIT`）。
+- 使用者若自己填了 Claude / Gemini / ChatGPT 金鑰，預設改用自己的金鑰，內建 AI 可在模型選項中再勾選。
+- 注意：Google 免費方案的內容可能被 Google 用於改善服務；若在意隱私，可在 Google AI Studio 為該專案啟用付費方案。
+
 ## 📲 從社群 App 一鍵分享 → 自動鑑定
 
 - **Android**：用 Chrome 打開 TruthLens →「安裝應用程式」。之後在 TikTok / YouTube / IG / FB 按「分享」→ 選 **TruthLens**，會自動開啟並立即開始分析，完成後直接顯示報告。

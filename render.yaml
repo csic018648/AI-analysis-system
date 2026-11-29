@@ -10,5 +10,9 @@ services:
     envVars:
       - key: RATE_LIMIT
         value: "30"
+      # Built-in AI: a free key from https://aistudio.google.com/apikey lets every
+      # TruthLens user get AI analysis without their own key.
+      - key: GEMINI_API_KEY
+        sync: false
       # Optional: add FETCH_TOKEN in the Render dashboard to require a password
       # (then enter the same value in TruthLens → Settings → Access token).

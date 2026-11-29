@@ -43,7 +43,7 @@ const zhTW = {
   cancelled: '已取消', nativeFallbackNote: '完整影片上傳失敗，改用影格分析',
   stepMeta: '讀取檔案中繼資料與來源憑證', stepFrames: '擷取影片影格', stepImage: '讀取圖片', stepPixel: '本地像素鑑識（雜訊、時間一致性、ELA）',
   stepModel: '{m} 分析中', withFullVideo: '完整影片＋聲音', stepReport: '整合報告', nFrames: '{n} 張影格', stepPrep: '準備內容',
-  localOnlySummary: "這是基本鑑定結果（未使用 AI 模型）：已檢查檔案資訊、畫面雜訊與一致性、貼文文字。目前沒有發現明確的 AI 標記，但這不代表一定是真的——許多 AI 影片不會留下這類痕跡。想要逐格的 AI 視覺分析，可選擇在設定中連接 AI 模型。",
+  localOnlySummary: "這次沒有使用 AI 模型，所以沒有人「看過」影片畫面——只檢查了檔案資訊、雜訊統計和貼文文字，而這些都沒有發現 AI 標記。這不代表影片是真的：大部分 AI 影片只能靠視覺分析辨識。請開啟「TruthLens AI（內建）」或在設定中連接 AI 模型後再試一次。",
   screenshots: '截圖',
   pdesc_claude: '視覺推理細膩，擅長找出解剖、文字、光影等細節矛盾。可聯網查證。',
   pdesc_gemini: '可直接上傳完整影片（含聲音）分析動作、口型與聲音，影片鑑定首選。可用 Google 搜尋查證。',
@@ -162,6 +162,10 @@ const zhTW = {
   h_noSourceDetail: "內容沒有附上新聞來源或連結，無法追溯出處",
   h_textNone: "沒有發現常見謠言話術",
   h_textNoneDetail: "不代表內容正確，請用下方網站查證",
+  v_not_analyzed: "基本模式無法判斷畫面",
+  builtinName: "TruthLens AI",
+  builtinFree: "內建・免金鑰",
+  builtinTitle: "由 TruthLens 伺服器提供的 Gemini AI，不需要自己的 API 金鑰",
 };
 
 const zhCN = {
@@ -207,7 +211,7 @@ const zhCN = {
   cancelled: '已取消', nativeFallbackNote: '完整视频上传失败，改用帧分析',
   stepMeta: '读取文件元数据与来源凭证', stepFrames: '截取视频帧', stepImage: '读取图片', stepPixel: '本地像素鉴识（噪声、时间一致性、ELA）',
   stepModel: '{m} 分析中', withFullVideo: '完整视频＋声音', stepReport: '整合报告', nFrames: '{n} 帧', stepPrep: '准备内容',
-  localOnlySummary: "这是基本鉴定结果（未使用 AI 模型）：已检查文件信息、画面噪声与一致性、帖子文字。目前没有发现明确的 AI 标记，但这不代表一定是真的——许多 AI 视频不会留下这类痕迹。想要逐帧的 AI 视觉分析，可选择在设置中连接 AI 模型。",
+  localOnlySummary: "这次没有使用 AI 模型，所以没有人「看过」视频画面——只检查了文件信息、噪声统计和帖子文字，而这些都没有发现 AI 标记。这不代表视频是真的：大部分 AI 视频只能靠视觉分析识别。请开启「TruthLens AI（内置）」或在设置中连接 AI 模型后再试一次。",
   screenshots: '截图',
   pdesc_claude: '视觉推理细腻，擅长找出解剖、文字、光影等细节矛盾。可联网核查。',
   pdesc_gemini: '可直接上传完整视频（含声音）分析动作、口型与声音，视频鉴定首选。可用 Google 搜索核查。',
@@ -326,6 +330,10 @@ const zhCN = {
   h_noSourceDetail: "内容没有附上新闻来源或链接，无法追溯出处",
   h_textNone: "没有发现常见谣言话术",
   h_textNoneDetail: "不代表内容正确，请用下方网站核查",
+  v_not_analyzed: "基本模式无法判断画面",
+  builtinName: "TruthLens AI",
+  builtinFree: "内置・免密钥",
+  builtinTitle: "由 TruthLens 服务器提供的 Gemini AI，不需要自己的 API 密钥",
 };
 
 const en = {
@@ -371,7 +379,7 @@ const en = {
   cancelled: 'Cancelled', nativeFallbackNote: 'Full-video upload failed; used frames instead',
   stepMeta: 'Reading metadata & content credentials', stepFrames: 'Extracting video frames', stepImage: 'Reading image', stepPixel: 'Local pixel forensics (noise, temporal, ELA)',
   stepModel: '{m} analyzing', withFullVideo: 'full video + audio', stepReport: 'Building report', nFrames: '{n} frames', stepPrep: 'Preparing content',
-  localOnlySummary: "Basic check (no AI model used): file data, image noise / consistency and the post text were checked. No explicit AI markers were found — that does not prove it is real, many AI videos leave no such traces. For a frame-by-frame AI visual analysis you can optionally connect an AI model in settings.",
+  localOnlySummary: "No AI model was used, so nothing actually looked at the video frames — only file data, noise statistics and the post text were checked, and they show no AI markers. That does NOT mean the video is real: most AI videos can only be recognized by visual analysis. Turn on \"TruthLens AI (built-in)\" or connect an AI model in settings and try again.",
   screenshots: 'Screenshots',
   pdesc_claude: 'Careful visual reasoning; good at anatomy, text and lighting inconsistencies. Can search the web.',
   pdesc_gemini: 'Can take the full video with audio (motion, lip-sync, voice). Best for video. Can use Google Search.',
@@ -490,6 +498,10 @@ const en = {
   h_noSourceDetail: "No news source or link is cited, so the origin cannot be traced",
   h_textNone: "No common hoax patterns found",
   h_textNoneDetail: "That does not mean it is true — check with the sites below",
+  v_not_analyzed: "Basic mode cannot judge the visuals",
+  builtinName: "TruthLens AI",
+  builtinFree: "built-in · no key",
+  builtinTitle: "Gemini AI provided by the TruthLens server — no API key of your own needed",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };
