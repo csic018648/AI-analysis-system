@@ -1,10 +1,10 @@
 // TruthLens service worker: offline app shell + Web Share Target.
-const VERSION = 'truthlens-v1.1.0';
+const VERSION = 'truthlens-v1.2.0';
 const SHARE_CACHE = 'truthlens-share';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
   './js/app.js', './js/i18n.js', './js/providers.js', './js/metadata.js', './js/media.js',
-  './js/forensics.js', './js/prompt.js', './js/report.js', './js/store.js', './js/link.js',
+  './js/forensics.js', './js/prompt.js', './js/report.js', './js/store.js', './js/link.js', './js/config.js',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 

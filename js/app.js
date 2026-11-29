@@ -9,6 +9,7 @@ import {
 } from './prompt.js';
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
 import { loadSettings, saveSettings, isConfigured, saveReport, listReports, getReport, deleteReport, clearReports } from './store.js';
+import { DEFAULT_FETCHER_URL } from './config.js';
 import { extractUrl, platformOf, youtubeId, isDirectMedia, fetcherHealth, fetchViaService, fetchDirect, youtubeThumb, canonicalYoutube, LinkError } from './link.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -267,8 +268,14 @@ function updateFetcherStatus() {
 }
 
 // Resolves as soon as we know which downloader to use (remote ones may keep waking up in the background).
+function effectiveFetcherUrl() {
+  const u = (settings.fetcherUrl || '').trim();
+  if (u.toLowerCase() === 'none') return '';
+  return u || DEFAULT_FETCHER_URL;
+}
+
 function initFetcher() {
-  const base = (settings.fetcherUrl || '').trim();
+  const base = effectiveFetcherUrl();
   state.fetcher = base ? { base, token: settings.fetcherToken, ok: null } : null;
   updateFetcherStatus();
   return probeFetchers(base);
@@ -293,7 +300,8 @@ async function probeFetchers(base) {
 }
 
 async function testFetcher() {
-  const base = $('#setFetcherUrl').value.trim();
+  const typed = $('#setFetcherUrl').value.trim();
+  const base = typed.toLowerCase() === 'none' ? '' : (typed || DEFAULT_FETCHER_URL);
   const token = $('#setFetcherToken').value.trim();
   const st = $('#fetcherTestStatus');
   if (!base) { st.className = 'status'; st.textContent = ''; return; }
@@ -849,6 +857,7 @@ function buildProviderForms() {
   $('#setGeminiVideo').checked = !!settings.geminiVideo;
   $('#setRemember').checked = !!settings.remember;
   $('#setFetcherUrl').value = settings.fetcherUrl || '';
+  $('#setFetcherUrl').placeholder = DEFAULT_FETCHER_URL ? `${DEFAULT_FETCHER_URL} (${t('defaultWord')})` : 'https://truthlens-xxxx.onrender.com';
   $('#setFetcherToken').value = settings.fetcherToken || '';
 
   box.onclick = async (e) => {

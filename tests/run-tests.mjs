@@ -189,6 +189,8 @@ const TEXT_RESULT = {
 
 async function newPage({ settings, mobile } = {}) {
   const ctx = await browser.newContext({ ...(mobile ? devices['iPhone 13'] : { viewport: { width: 1280, height: 900 } }), serviceWorkers: 'block', locale: 'zh-TW' });
+  // The real default downloader is not reachable from tests: answer as "online but no yt-dlp".
+  await ctx.route('https://truthlens-7zs4.onrender.com/**', r => r.fulfill({ json: { ok: true, service: 'truthlens-fetcher', ytdlp: null } }));
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
@@ -236,7 +238,7 @@ const allSettings = (overrides = {}) => ({
     openai: { enabled: true, key: 'sk-bad', model: 'gpt-5', baseUrl: '' },
     custom: { enabled: false, key: '', model: '', baseUrl: 'https://openrouter.ai/api/v1' },
   },
-  frames: 8, res: 768, geminiVideo: true, remember: true, lang: 'zh-TW', selected: ['claude', 'gemini', 'openai'], search: false, ...overrides,
+  frames: 8, res: 768, geminiVideo: true, remember: true, lang: 'zh-TW', selected: ['claude', 'gemini', 'openai'], search: false, fetcherUrl: 'none', ...overrides,
 });
 
 await test('video: 3 providers in parallel, one failing, report with evidence boxes', async () => {
