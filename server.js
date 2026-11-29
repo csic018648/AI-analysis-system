@@ -32,6 +32,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const ROOT = __dirname;
+const VERSION = (require('./package.json').version || '') + (process.env.RENDER_GIT_COMMIT ? '+' + process.env.RENDER_GIT_COMMIT.slice(0, 7) : '');
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 const TOKEN = process.env.FETCH_TOKEN || '';
 const ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean);
@@ -320,9 +321,34 @@ async function pickGeminiModel() {
     const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
     const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
     const lite = names.filter(n => /^gemini-\d+(\.\d+)?-flash-lite$/.test(n)).sort((a, b) => ver(b) - ver(a));
-    geminiModel = flash[0] || flashAny[0] || geminiModel;
-    geminiCandidates = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...flashAny, ...lite.slice(0, 1)])].filter(n => n !== geminiModel).slice(0, 4);
+    const ordered = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...flashAny, ...lite.slice(0, 1), 'gemini-2.5-flash'])].filter(n => names.includes(n) || n === 'gemini-2.5-flash');
+    geminiModel = ordered[0] || geminiModel;
+    geminiCandidates = ordered.slice(1, 5);
   } catch { /* keep default */ }
+  if (!process.env.GEMINI_MODEL) probeGeminiModels(); // pick one that actually answers (new models are often overloaded)
+}
+
+const modelHealth = {}; // model -> { ok, ms, at, error }
+async function probeGeminiModels() {
+  const all = [geminiModel, ...geminiCandidates];
+  for (const m of all) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Reply with: OK' }] }] }), signal: AbortSignal.timeout(30000),
+      });
+      const j = await r.json().catch(() => ({}));
+      modelHealth[m] = { ok: r.ok, ms: Date.now() - t0, at: new Date().toISOString(), error: r.ok ? undefined : `${r.status} ${(j?.error?.message || '').slice(0, 120)}` };
+    } catch (e) {
+      modelHealth[m] = { ok: false, ms: Date.now() - t0, at: new Date().toISOString(), error: String(e.name === 'TimeoutError' ? 'timeout' : e.message).slice(0, 120) };
+    }
+    if (modelHealth[m].ok) {
+      if (m !== geminiModel) { geminiCandidates = all.filter(x => x !== m); geminiModel = m; }
+      break;
+    }
+  }
+  setTimeout(probeGeminiModels, 30 * 60e3).unref(); // re-check every 30 minutes
 }
 
 const aiHits = new Map();
@@ -385,14 +411,14 @@ async function builtinGemini(payload) {
     const model = models[i];
     for (let attempt = 0; attempt < 2; attempt++) {
       const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(280e3),
-      }).catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: String(e.message) } }) }));
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(i === 0 ? 120e3 : 150e3),
+      }).catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: e.name === 'TimeoutError' ? 'timeout' : String(e.message) } }) }));
       const j = await r.json().catch(() => ({}));
       if (r.ok) { j._truthlens = { model, nativeVideo }; return j; }
       last = { status: r.status, msg: j?.error?.message };
       if (r.status === 400 || r.status === 401 || r.status === 403) break; // not transient
-      if (attempt === 0 && (r.status === 503 || r.status === 500 || r.status === 599)) await new Promise(res => setTimeout(res, 2000));
-      else break;
+      if (attempt === 0 && (r.status === 503 || r.status === 500)) await new Promise(res => setTimeout(res, 2000));
+      else break; // timeouts / quota: go straight to the next model
     }
     if (last && (last.status === 401 || last.status === 403)) break;
     if (last && last.status === 400 && !/model|not found|not supported/i.test(last.msg || '')) break;
@@ -421,7 +447,10 @@ async function handleApi(req, res, p) {
   cors(req, res);
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (p === 'api/health') {
-    return sendJson(res, 200, { ok: true, service: 'truthlens-fetcher', ytdlp: ytdlpVersion, tokenRequired: !!TOKEN, ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel } : null });
+    return sendJson(res, 200, {
+      ok: true, service: 'truthlens-fetcher', version: VERSION, ytdlp: ytdlpVersion, tokenRequired: !!TOKEN,
+      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, fallbacks: geminiCandidates, models: modelHealth } : null,
+    });
   }
   if (p === 'api/ai' && req.method === 'POST') {
     if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });

@@ -1,0 +1,25 @@
+name: Redeploy TruthLens server on Render
+
+# Triggers the Render deploy hook whenever server code changes on main.
+# Setup (once): Render → truthlens → Settings → Deploy Hook → copy URL,
+# then GitHub → repo Settings → Secrets and variables → Actions →
+# New repository secret: name RENDER_DEPLOY_HOOK, value = that URL.
+on:
+  push:
+    branches: [main]
+    paths: ['server.js', 'Dockerfile', 'package.json', 'js/**', 'css/**', 'index.html', 'sw.js', 'manifest.webmanifest', 'icons/**']
+  workflow_dispatch:
+
+jobs:
+  redeploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Render deploy hook
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::notice::RENDER_DEPLOY_HOOK secret not set — skipping (see workflow file for setup)."
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" > /dev/null && echo "Render deploy triggered."
