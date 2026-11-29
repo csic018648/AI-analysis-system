@@ -428,7 +428,7 @@ export async function analyzeMetadata(file, t) {
   // 4) Editing / re-encoding software
   const eds = [];
   for (const [name, re] of EDITORS) { const m = text.match(re); if (m) eds.push(name === 'FFmpeg (Lavf)' ? m[0] : name); }
-  if (eds.length) findings.push({ level: 'warn', title: t('f_editor'), detail: [...new Set(eds)].join(', ') + ' — ' + t('f_editorHint') });
+  if (eds.length) findings.push({ code: 'editor', level: 'warn', title: t('f_editor'), detail: [...new Set(eds)].join(', ') + ' — ' + t('f_editorHint') });
 
   // 5) PNG text keys typical for diffusion tools
   if (info.pngText && info.pngText.some(k => /^(parameters|prompt|workflow|Dream|sd-metadata|invokeai_metadata|generation_data)$/i.test(k))) {
@@ -457,7 +457,7 @@ export async function analyzeMetadata(file, t) {
       const d = new Date((ct - 2082844800) * 1000);
       if (d.getFullYear() > 1971 && d.getFullYear() < 2100) facts.created = d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
     }
-    if (!ct) findings.push({ level: 'info', title: t('f_noCreation'), detail: t('f_noCreationDetail') });
+    if (!ct) findings.push({ code: 'noCreation', level: 'info', title: t('f_noCreation'), detail: t('f_noCreationDetail') });
     if (!aTrack && vTrack) { score += 4; findings.push({ level: 'warn', title: t('f_noAudio'), detail: t('f_noAudioDetail') }); }
     if (facts.vfr && uniqCams.length) { score -= 3; }
     if (facts.fps && [16, 24, 25].includes(Math.round(facts.fps)) && !uniqCams.length) {
@@ -473,7 +473,7 @@ export async function analyzeMetadata(file, t) {
   if (res) facts.resolution = res;
   if (res && GEN_RES.has(res) && !uniqCams.length) {
     score += 5;
-    findings.push({ level: 'warn', title: t('f_genRes'), detail: t('f_genResDetail', { r: res }) });
+    findings.push({ code: 'genRes', level: 'warn', title: t('f_genRes'), detail: t('f_genResDetail', { r: res }) });
   }
   if (kind === 'image') {
     if (info.jpegQuality) facts.jpegQuality = info.jpegQuality;

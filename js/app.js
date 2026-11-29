@@ -623,6 +623,12 @@ async function runMediaFile(ids) {
 
   step('meta', 'active');
   const meta = await state.metaPromise;
+  if (state.link) {
+    // Platforms always re-encode uploads and our downloader remuxes them, so these hints say nothing here.
+    const drop = new Set(['editor', 'noCreation', 'genRes']);
+    meta.findings = meta.findings.filter(f => !drop.has(f.code));
+    meta.findings.unshift({ level: 'info', title: t('f_platformFile'), detail: t('f_platformFileDetail') });
+  }
   step('meta', 'done');
 
   step('frames', 'active');
