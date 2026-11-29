@@ -1,0 +1,380 @@
+// TruthLens test suite: unit tests (Node) + end-to-end browser tests (Playwright,
+// with mocked Claude / Gemini / OpenAI endpoints so no real API key is needed).
+//
+//   npm test                 (generates fixtures on first run: needs ffmpeg + python3 Pillow/numpy)
+//   TRUTHLENS_LIVE=1 ANTHROPIC_API_KEY=... npm test   (also runs one real Claude call)
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const FIX = path.join(ROOT, 'tests', 'fixtures');
+const OUT = path.join(ROOT, 'tests', 'output');
+fs.mkdirSync(OUT, { recursive: true });
+
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  ✅', name); } catch (e) { failed++; console.log('  ❌', name, '\n     ', e?.stack?.split('\n').slice(0, 4).join('\n      ')); }
+}
+
+if (!fs.existsSync(path.join(FIX, 'ai_like.mp4'))) {
+  console.log('Generating fixtures…');
+  execFileSync('bash', [path.join(ROOT, 'tests', 'make-fixtures.sh')], { stdio: 'inherit' });
+}
+
+/* ------------------------------ Unit tests ------------------------------ */
+globalThis.document = { documentElement: {}, querySelectorAll: () => [] };
+const { t, setLang, _dicts } = await import(path.join(ROOT, 'js/i18n.js'));
+const prompt = await import(path.join(ROOT, 'js/prompt.js'));
+const { analyzeMetadata } = await import(path.join(ROOT, 'js/metadata.js'));
+setLang('zh-TW');
+
+console.log('\nUnit tests');
+
+await test('i18n: all languages define the same keys', () => {
+  const base = Object.keys(_dicts['zh-TW']).sort();
+  for (const [l, d] of Object.entries(_dicts)) {
+    const keys = Object.keys(d).sort();
+    const missing = base.filter(k => !keys.includes(k));
+    const extra = keys.filter(k => !base.includes(k));
+    assert.deepEqual({ l, missing, extra }, { l, missing: [], extra: [] });
+  }
+});
+
+await test('i18n: every key used in code/HTML exists', () => {
+  const src = ['index.html', ...fs.readdirSync(path.join(ROOT, 'js')).filter(f => f.endsWith('.js')).map(f => 'js/' + f)]
+    .map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+  const used = new Set();
+  for (const m of src.matchAll(/\bt\('([A-Za-z0-9_]+)'\s*[,)]/g)) used.add(m[1]);
+  for (const v of ['size', 'format', 'resolution', 'duration', 'fps', 'codec', 'audio', 'created', 'brand', 'vfr', 'audioCodec', 'jpegQuality']) used.add('fact_' + v);
+  for (const v of ['uploading', 'processing']) used.add('status_' + v);
+  for (const m of src.matchAll(/data-i18n(?:-placeholder|-title)?="([A-Za-z0-9_]+)"/g)) used.add(m[1]);
+  // Dynamic prefixes
+  for (const v of prompt.MEDIA_SCHEMA.properties.verdict.enum) used.add('v_' + v);
+  for (const v of prompt.TEXT_SCHEMA.properties.verdict.enum) used.add('tv_' + v);
+  for (const v of prompt.MEDIA_SCHEMA.properties.manipulation_type.enum) used.add('mt_' + v);
+  for (const v of prompt.MEDIA_SCHEMA.properties.fake_evidence.items.properties.category.enum) used.add('cat_' + v);
+  for (const v of ['low', 'medium', 'high']) used.add('conf_' + v);
+  for (const v of ['weak', 'moderate', 'strong']) used.add('strength_' + v);
+  for (const v of ['true', 'false', 'misleading', 'unverified']) used.add('ca_' + v);
+  for (const v of ['claude', 'gemini', 'openai', 'custom']) used.add('pdesc_' + v);
+  for (const v of ['AUTH', 'NOT_FOUND', 'RATE_LIMIT', 'TOO_LARGE', 'SERVER', 'BAD_REQUEST', 'NETWORK', 'ABORTED', 'REFUSAL', 'INVALID_JSON', 'UPLOAD', 'CONFIG', 'DECODE', 'ALL_FAILED', 'UNKNOWN']) used.add('err_' + v);
+  const missing = [...used].filter(k => !(k in _dicts['zh-TW']));
+  assert.deepEqual(missing, []);
+});
+
+await test('parseJsonLoose handles fences, prose and trailing commas', () => {
+  assert.equal(prompt.parseJsonLoose('```json\n{"a":1}\n```').a, 1);
+  assert.equal(prompt.parseJsonLoose('Here is the result: {"a":2} hope it helps').a, 2);
+  assert.equal(prompt.parseJsonLoose('{"a":[1,2,],}').a.length, 2);
+  assert.throws(() => prompt.parseJsonLoose('no json here'));
+});
+
+await test('normalizeMedia fills defaults and clamps values', () => {
+  const r = prompt.normalizeMedia({ ai_probability: 140, fake_evidence: [{ title: 'x', box: [0.1, 0.2] }], verdict: 'bogus' });
+  assert.equal(r.ai_probability, 100);
+  assert.equal(r.verdict, 'ai_generated');
+  assert.deepEqual(r.fake_evidence[0].box, []);
+  assert.equal(r.fake_evidence[0].frame_index, -1);
+  assert.deepEqual(r.real_evidence, []);
+});
+
+await test('schemas are strict-mode compatible (all properties required, no extra props)', () => {
+  const walk = (s, p) => {
+    if (s.type === 'object') {
+      assert.equal(s.additionalProperties, false, p);
+      assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort(), p);
+      for (const [k, v] of Object.entries(s.properties)) walk(v, p + '.' + k);
+    }
+    if (s.type === 'array') walk(s.items, p + '[]');
+  };
+  walk(prompt.MEDIA_SCHEMA, 'media'); walk(prompt.TEXT_SCHEMA, 'text');
+});
+
+const fileOf = (name, type) => new File([fs.readFileSync(path.join(FIX, name))], name, { type });
+
+await test('metadata: AI tool tag in MP4 is detected', async () => {
+  const r = await analyzeMetadata(fileOf('ai_like.mp4', 'video/mp4'), t);
+  assert.ok(r.generators.includes('Sora'), JSON.stringify(r.generators));
+  assert.equal(r.facts.audio, false);
+  assert.equal(r.facts.fps, 24);
+  assert.equal(r.facts.resolution, '1280x720');
+  assert.ok(r.score > 30);
+});
+
+await test('metadata: phone video recognized as camera capture', async () => {
+  const r = await analyzeMetadata(fileOf('phone_like.mp4', 'video/mp4'), t);
+  assert.ok(r.cameras.some(c => /iPhone 15 Pro/.test(c)), JSON.stringify(r.cameras));
+  assert.equal(r.facts.audio, true);
+  assert.ok(r.facts.created.startsWith('2025-03-01'));
+  assert.ok(r.score < 0);
+});
+
+await test('metadata: Stable Diffusion PNG parameters detected', async () => {
+  const r = await analyzeMetadata(fileOf('sd_image.png', 'image/png'), t);
+  assert.ok(r.findings.some(f => f.level === 'ai'));
+  assert.ok(r.score >= 40);
+});
+
+await test('metadata: camera JPEG EXIF parsed', async () => {
+  const r = await analyzeMetadata(fileOf('camera_photo.jpg', 'image/jpeg'), t);
+  assert.equal(r.exif.Make, 'Canon');
+  assert.equal(r.exif.Model, 'Canon EOS R6');
+  assert.ok(r.exif.ExposureTime && r.exif.ISO);
+  assert.ok(r.facts.jpegQuality >= 85 && r.facts.jpegQuality <= 96, String(r.facts.jpegQuality));
+});
+
+/* ------------------------------ E2E tests ------------------------------ */
+console.log('\nBrowser end-to-end tests');
+const { chromium, devices } = require('playwright');
+const PORT = 8765;
+const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)], { stdio: 'ignore' });
+await new Promise(r => setTimeout(r, 600));
+const URL0 = `http://localhost:${PORT}/`;
+const browser = await chromium.launch();
+
+const MEDIA_FAKE = {
+  verdict: 'ai_generated', ai_probability: 91, confidence: 'high', manipulation_type: 'fully_generated', suspected_generator: 'Sora',
+  summary: '影片中的時鐘數字在不同影格間變形，背景圖樣出現無意義的重複，且沒有任何感光雜訊，屬於典型 AI 生成影片。',
+  fake_evidence: [
+    { title: '數字在影格間變形', detail: '第 3 格右上角的數字筆畫融化，與第 4 格不一致。', category: 'temporal_consistency', frame_index: 3, timestamp: '0:01.04', box: [0.62, 0.05, 0.3, 0.25], strength: 'strong' },
+    { title: '缺乏感光雜訊', detail: '整個畫面平滑得不自然。', category: 'compression_noise', frame_index: -1, timestamp: '', box: [], strength: 'moderate' },
+  ],
+  real_evidence: [{ title: '色彩穩定', detail: '色彩在所有影格中一致。', category: 'lighting_shadow', frame_index: 1, timestamp: '', box: [], strength: 'weak' }],
+  limitations: ['僅分析取樣影格'], verification_tips: ['用 Google Lens 搜尋第一格截圖：https://lens.google.com/'],
+};
+const MEDIA_FAKE_2 = { ...MEDIA_FAKE, ai_probability: 84, verdict: 'ai_generated', summary: 'Gemini：聲音缺失、動作不自然。' };
+const TEXT_RESULT = {
+  verdict: 'likely_false', credibility: 18, ai_written_probability: 70, confidence: 'medium',
+  summary: '這則訊息是舊聞重製，官方已闢謠。',
+  claims: [{ claim: '某市明天全面停水', assessment: 'false', explanation: '自來水公司公告無此事。', sources: ['https://example.com/notice'] }],
+  red_flags: [{ title: '要求轉傳', detail: '「趕快轉給親友」是典型謠言話術', strength: 'strong' }],
+  trust_signals: [], limitations: [], verification_tips: ['查詢台灣事實查核中心'],
+};
+
+async function newPage({ settings, mobile } = {}) {
+  const ctx = await browser.newContext({ ...(mobile ? devices['iPhone 13'] : { viewport: { width: 1280, height: 900 } }), serviceWorkers: 'block', locale: 'zh-TW' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  if (settings) {
+    await page.addInitScript((s) => {
+      const keys = {}; for (const [id, p] of Object.entries(s.providers)) { keys[id] = p.key || ''; }
+      localStorage.setItem('truthlens.settings.v1', JSON.stringify(s));
+      localStorage.setItem('truthlens.keys.v1', JSON.stringify(keys));
+    }, settings);
+  }
+  return { ctx, page, errors };
+}
+
+const capture = {};
+async function mockProviders(page, { openaiStatus = 200 } = {}) {
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { data: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }] } });
+    const body = req.postDataJSON();
+    capture.claude = { headers: req.headers(), body };
+    const isText = body.system.includes('fact-checker');
+    await new Promise(r => setTimeout(r, 300));
+    return route.fulfill({ json: { id: 'msg_1', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(isText ? TEXT_RESULT : MEDIA_FAKE) }], usage: { input_tokens: 1, output_tokens: 1 } } });
+  });
+  await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { models: [{ name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] }] } });
+    const body = req.postDataJSON();
+    capture.gemini = { headers: req.headers(), body, url: req.url() };
+    return route.fulfill({ json: { candidates: [{ content: { parts: [{ text: '```json\n' + JSON.stringify(MEDIA_FAKE_2) + '\n```' }] }, finishReason: 'STOP' }] } });
+  });
+  await page.route('https://api.openai.com/**', async (route) => {
+    const req = route.request();
+    capture.openai = { headers: req.headers(), body: req.postDataJSON() };
+    if (openaiStatus !== 200) return route.fulfill({ status: openaiStatus, json: { error: { message: 'Incorrect API key provided' } } });
+    return route.fulfill({ json: { model: 'gpt-5', choices: [{ message: { role: 'assistant', content: JSON.stringify(MEDIA_FAKE) } }] } });
+  });
+}
+
+const allSettings = (overrides = {}) => ({
+  providers: {
+    claude: { enabled: true, key: 'sk-ant-test', model: 'claude-opus-5-5', baseUrl: '' },
+    gemini: { enabled: true, key: 'AIza-test', model: 'gemini-2.5-pro', baseUrl: '' },
+    openai: { enabled: true, key: 'sk-bad', model: 'gpt-5', baseUrl: '' },
+    custom: { enabled: false, key: '', model: '', baseUrl: 'https://openrouter.ai/api/v1' },
+  },
+  frames: 8, res: 768, geminiVideo: true, remember: true, lang: 'zh-TW', selected: ['claude', 'gemini', 'openai'], search: false, ...overrides,
+});
+
+await test('video: 3 providers in parallel, one failing, report with evidence boxes', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings() });
+  await mockProviders(page, { openaiStatus: 401 });
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
+  await page.waitForSelector('#fileFacts b');
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+  const verdict = await page.textContent('.verdict-label');
+  assert.match(verdict, /AI 生成/);
+  assert.equal(await page.locator('.model-card').count(), 3);
+  assert.equal(await page.locator('.model-card.err').count(), 1);
+  assert.match(await page.textContent('.model-card.err'), /API 金鑰無效/);
+  assert.ok(await page.locator('.ev.fake .bbox').count() >= 1, 'bbox drawn');
+  assert.ok(await page.locator('.finding.ai').count() >= 1, 'metadata AI finding');
+  // Request checks
+  const c = capture.claude;
+  assert.equal(c.headers['anthropic-dangerous-direct-browser-access'], 'true');
+  assert.equal(c.headers['x-api-key'], 'sk-ant-test');
+  assert.equal(c.headers['anthropic-version'], '2026-10-21');
+  assert.equal(c.body.output_config.format.type, 'json_schema');
+  assert.equal(c.body.fallbacks, 'default');
+  assert.equal(c.body.model, 'claude-opus-5-5');
+  assert.equal(c.body.messages[0].content.filter(x => x.type === 'image').length, 8);
+  assert.equal(c.body.temperature, undefined);
+  const g = capture.gemini;
+  assert.equal(g.headers['x-goog-api-key'], 'AIza-test');
+  const parts = g.body.contents[0].parts;
+  assert.ok(parts.some(p => p.inlineData?.mimeType === 'video/mp4'), 'gemini got full video');
+  assert.match(g.url, /gemini-2\.5-pro:generateContent/);
+  assert.equal(capture.openai.body.response_format.type, 'json_schema');
+  await page.screenshot({ path: path.join(OUT, 'desktop-video-report.png'), fullPage: true });
+  // Zoom an evidence frame
+  await page.locator('.ev.fake .frame-box').first().click();
+  assert.ok(await page.locator('#lightbox[open]').count() === 1);
+  await page.keyboard.press('Escape');
+  // History persisted
+  await page.click('#historyBtn');
+  await page.waitForSelector('.hist');
+  assert.equal(await page.locator('.hist').count(), 1);
+  assert.deepEqual(errors.filter(e => !/Failed to load resource/.test(e)), []);
+  await ctx.close();
+});
+
+await test('video on mobile (iPhone 13 emulation): Claude only', async () => {
+  const s = allSettings({ selected: ['claude'] });
+  const { ctx, page, errors } = await newPage({ settings: s, mobile: true });
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'phone_like.mp4'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+  assert.equal(await page.locator('.model-card').count(), 1);
+  await page.screenshot({ path: path.join(OUT, 'mobile-video-report.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('image, local-only (no API keys): SD PNG flagged, ELA maps rendered', async () => {
+  const { ctx, page, errors } = await newPage();
+  await page.goto(URL0);
+  assert.equal(await page.isVisible('#setupBanner'), true);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'sd_image.png'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 30000 });
+  assert.match(await page.textContent('.verdict-label'), /AI/);
+  assert.equal(await page.locator('.maps img').count(), 2);
+  assert.match(await page.textContent('.verdict-card'), /僅本地鑑識/);
+  await page.screenshot({ path: path.join(OUT, 'desktop-image-local.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('image, camera JPEG with Claude (EXIF supports authenticity in local findings)', async () => {
+  const { ctx, page } = await newPage({ settings: allSettings({ selected: ['claude'] }) });
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'camera_photo.jpg'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 30000 });
+  assert.ok(await page.locator('.finding.real').count() >= 1);
+  const imgs = capture.claude.body.messages[0].content.filter(x => x.type === 'image');
+  assert.equal(imgs.length, 2, 'full image + native crop');
+  await ctx.close();
+});
+
+await test('webm video frames extract', async () => {
+  const { ctx, page, errors } = await newPage();
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'clip.webm'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .frames-strip .frame-box', { timeout: 30000 });
+  assert.ok(await page.locator('.frames-strip .frame-box').count() >= 6);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('text / news fact-check with web search (Claude)', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude'], search: true }) });
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.click('.tab[data-mode=text]');
+  await page.fill('#newsText', '緊急通知！某市明天全面停水三天，趕快轉給親友！');
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .claim', { timeout: 30000 });
+  assert.match(await page.textContent('.verdict-label'), /很可能是假的/);
+  assert.equal(capture.claude.body.tools[0].type, 'web_search_20260209');
+  assert.equal(capture.claude.body.output_config.format.schema.properties.credibility.type, 'integer');
+  await page.screenshot({ path: path.join(OUT, 'desktop-text-report.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('settings: test connection lists models and enables provider', async () => {
+  const { ctx, page } = await newPage();
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.click('#settingsBtn');
+  const card = page.locator('.prov[data-id=gemini]');
+  await card.locator('[data-f=key]').fill('AIza-new');
+  await card.locator('[data-f=model]').fill('gemini-old-model');
+  await card.locator('[data-act=test]').click();
+  await card.locator('.status.ok').waitFor();
+  assert.equal(await card.locator('[data-f=model]').inputValue(), 'gemini-2.5-pro');
+  await page.screenshot({ path: path.join(OUT, 'desktop-settings.png') });
+  await page.click('#saveSettingsBtn');
+  await page.waitForSelector('.chip.on[data-id=gemini]');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('truthlens.keys.v1')));
+  assert.equal(saved.gemini, 'AIza-new');
+  await ctx.close();
+});
+
+await test('language switch to English and Simplified Chinese', async () => {
+  const { ctx, page } = await newPage();
+  await page.goto(URL0);
+  await page.selectOption('#langSelect', 'en');
+  assert.match(await page.textContent('#runBtn'), /Analyze/);
+  await page.selectOption('#langSelect', 'zh-CN');
+  assert.match(await page.textContent('#runBtn'), /开始鉴定/);
+  await ctx.close();
+});
+
+await test('service worker registers and app works offline', async () => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(URL0);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForTimeout(500);
+  await ctx.setOffline(true);
+  await page.reload();
+  assert.match(await page.textContent('.brand-name'), /TruthLens/);
+  await ctx.close();
+});
+
+if (process.env.TRUTHLENS_LIVE && process.env.ANTHROPIC_API_KEY) {
+  await test('LIVE: real Claude call on ai_like.mp4', async () => {
+    const { ctx, page } = await newPage({ settings: allSettings({ selected: ['claude'], providers: { ...allSettings().providers, claude: { enabled: true, key: process.env.ANTHROPIC_API_KEY, model: 'claude-opus-5-5' } } }) });
+    await page.goto(URL0);
+    await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 300000 });
+    console.log('      live verdict:', await page.textContent('.verdict-label'));
+    await ctx.close();
+  });
+}
+
+await browser.close();
+srv.kill();
+console.log(`\n${passed} passed, ${failed} failed\n`);
+process.exit(failed ? 1 : 0);

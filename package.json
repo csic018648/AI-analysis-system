@@ -1,0 +1,12 @@
+{
+  "name": "truthlens",
+  "version": "1.0.0",
+  "description": "TruthLens — detect AI-generated / fake videos, images and news with your own Claude, Gemini or ChatGPT API key. Runs fully in the browser (PWA).",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js 8080",
+    "test": "node tests/run-tests.mjs"
+  },
+  "engines": { "node": ">=18" }
+}
