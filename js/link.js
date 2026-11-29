@@ -86,12 +86,12 @@ export async function fetchViaService(base, token, url, signal) {
     throw new LinkError('FETCHER_DOWN', e.message);
   }
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new LinkError(j.error || 'DOWNLOAD_FAILED', j.detail);
+  if (!res.ok) { const e = new LinkError(j.error || 'DOWNLOAD_FAILED', j.detail); e.info = j.info || null; throw e; }
   const fr = await fetch(new URL(j.fileUrl, normBase(base)).href, { headers: token ? { 'x-truthlens-token': token } : {}, signal });
   if (!fr.ok) throw new LinkError('DOWNLOAD_FAILED', 'file ' + fr.status);
   const blob = await fr.blob();
   const file = new File([blob], j.name || 'video.mp4', { type: j.mime || blob.type });
-  return { file, info: j.info || {}, kind: j.kind };
+  return { file, info: j.info || {}, kind: j.kind, coverOnly: !!j.coverOnly, fallbackFrom: j.fallbackFrom || null };
 }
 
 /** Try to download a direct media URL from the browser (works only if the host allows CORS). */

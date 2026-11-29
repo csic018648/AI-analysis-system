@@ -111,6 +111,16 @@ await test('link: URL extraction from shared text and platform detection', () =>
   assert.equal(link.extractUrl('no link here'), null);
 });
 
+const heur = await import(path.join(ROOT, 'js/heuristics.js'));
+await test('heuristics: post AI disclosure and hoax patterns', () => {
+  const a = heur.analyzePostText({ description: '太扯了 #aivideo #sora #fyp', uploader: 'dream.ai.studio' }, t);
+  assert.ok(a.score >= 40 && a.generators.includes('Sora'), JSON.stringify(a));
+  const b = heur.analyzePostText({ description: '今天去海邊玩 #travel', uploader: 'amy' }, t);
+  assert.equal(b.score, 0);
+  const c = heur.analyzeTextLocal('緊急通知！！某市明天全面停水三天，趕快轉給親友！！據說是水管破裂', t);
+  assert.ok(c.penalty >= 20 && c.findings.length >= 3, JSON.stringify(c));
+});
+
 const fileOf = (name, type) => new File([fs.readFileSync(path.join(FIX, name))], name, { type });
 
 await test('metadata: AI tool tag in MP4 is detected', async () => {
@@ -156,7 +166,12 @@ try { execFileSync('yt-dlp', ['--version']); } catch { hasYtdlp = false; }
 const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100' } });
 // A plain file host standing in for a social-media site
 const http = await import('node:http');
+const POST_HTML = `<!doctype html><html><head><meta property="og:site_name" content="Instagram">
+<meta property="og:title" content="Amazing tiger rescue">
+<meta property="og:description" content="Watch till the end 😱 #aivideo #sora #animals">
+<meta property="og:image" content="http://127.0.0.1:${PORT_FIX}/camera_photo.jpg"></head><body>login required</body></html>`;
 const fixSrv = http.createServer((req, res) => {
+  if (req.url.startsWith('/post.html')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(POST_HTML); }
   const f = path.join(FIX, path.basename(decodeURIComponent(req.url.split('?')[0])));
   if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'content-type': f.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream', 'content-length': fs.statSync(f).size });
@@ -190,7 +205,9 @@ const TEXT_RESULT = {
 async function newPage({ settings, mobile } = {}) {
   const ctx = await browser.newContext({ ...(mobile ? devices['iPhone 13'] : { viewport: { width: 1280, height: 900 } }), serviceWorkers: 'block', locale: 'zh-TW' });
   // The real default downloader is not reachable from tests: answer as "online but no yt-dlp".
-  await ctx.route('https://truthlens-7zs4.onrender.com/**', r => r.fulfill({ json: { ok: true, service: 'truthlens-fetcher', ytdlp: null } }));
+  await ctx.route('https://truthlens-7zs4.onrender.com/**', r => r.request().url().endsWith('/api/health')
+    ? r.fulfill({ json: { ok: true, service: 'truthlens-fetcher', ytdlp: null } })
+    : r.fulfill({ status: 503, json: { error: 'YTDLP_MISSING' } }));
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
@@ -415,6 +432,52 @@ await test('downloader API: health, download, file, errors, SSRF guard', async (
   assert.ok(['YTDLP_MISSING', 'PRIVATE_URL'].includes(priv.error));
   const noYt = await (await fetch(URL0 + 'api/health')).json();
   assert.equal(noYt.ytdlp, null);
+});
+
+await test('downloader API: login-walled post falls back to page preview (cover + caption)', async () => {
+  const r = await fetch(URL_DL + 'api/fetch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: `http://127.0.0.1:${PORT_FIX}/post.html` }) });
+  const j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.equal(j.kind, 'image');
+  assert.equal(j.coverOnly, true);
+  assert.match(j.info.description, /#sora/);
+});
+
+await test('NO API KEY: shared link still analyzed (basic check + post AI disclosure)', async () => {
+  const { ctx, page, errors } = await newPage({ mobile: true });
+  await page.goto(URL_DL + '?url=' + encodeURIComponent(`http://127.0.0.1:${PORT_FIX}/post.html`));
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 90000 });
+  assert.equal(await page.locator('#settingsDlg[open]').count(), 0, 'settings must not pop up');
+  assert.match(await page.textContent('.verdict-label'), /AI/);
+  assert.match(await page.textContent('#report'), /貼文自己標示了 AI/);
+  assert.equal(await page.locator('.notice').count(), 1, 'cover-only notice');
+  await page.screenshot({ path: path.join(OUT, 'mobile-nokey-link.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('NO API KEY: undownloadable link gives basic report with verification links', async () => {
+  const { ctx, page, errors } = await newPage();
+  await page.goto(URL0 + '?url=' + encodeURIComponent('https://www.instagram.com/reel/CWqAgUZgCku/'));
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+  assert.equal(await page.locator('#settingsDlg[open]').count(), 0);
+  assert.equal(await page.locator('.notice').count(), 1);
+  assert.match(await page.textContent('#report'), /cofacts\.tw/);
+  assert.deepEqual(errors.filter(e => !/Failed to load resource/.test(e)), []);
+  await ctx.close();
+});
+
+await test('NO API KEY: text message gets rule-based hoax check', async () => {
+  const { ctx, page, errors } = await newPage();
+  await page.goto(URL0);
+  await page.click('.tab[data-mode=text]');
+  await page.fill('#newsText', '緊急通知！！某市明天全面停水三天，趕快轉給親友！！');
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 30000 });
+  assert.ok(await page.locator('.finding.warn').count() >= 2);
+  assert.equal(await page.locator('#settingsDlg[open]').count(), 0);
+  assert.deepEqual(errors, []);
+  await ctx.close();
 });
 
 await test('link: paste URL → server downloads → full analysis with source post', async () => {

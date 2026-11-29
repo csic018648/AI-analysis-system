@@ -10,6 +10,7 @@ import {
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
 import { loadSettings, saveSettings, isConfigured, saveReport, listReports, getReport, deleteReport, clearReports } from './store.js';
 import { DEFAULT_FETCHER_URL } from './config.js';
+import { analyzePostText, analyzeTextLocal, verifyLinks } from './heuristics.js';
 import { extractUrl, platformOf, youtubeId, isDirectMedia, fetcherHealth, fetchViaService, fetchDirect, youtubeThumb, canonicalYoutube, LinkError } from './link.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -384,8 +385,7 @@ async function handleLaunch() {
   } else return;
   if (params.get('auto') === '0') return;
   await fetcherProbe;
-  // Shared from another app → analyze right away.
-  if (!configuredIds().length && !file) { toast(t('needModelForLink'), 6000); openSettings(); return; }
+  // Shared from another app → analyze right away (works without any API key; keys add AI analysis).
   run();
 }
 
@@ -441,7 +441,7 @@ async function run() {
   if (state.mode === 'media' && !state.file && !state.link) { toast(t('needFile')); return; }
   if (state.mode === 'text') {
     if (!$('#newsText').value.trim() && !state.textImages.length) { toast(t('needText')); return; }
-    if (!ids.length) { toast(t('needModelForText')); openSettings(); return; }
+
   }
   state.busy = true;
   state.abort = new AbortController();
@@ -507,14 +507,16 @@ async function resolveLink(ids) {
       const r = await fetchViaService(state.fetcher.base, state.fetcher.token, url, signal);
       state.fetcher.ok = true; updateFetcherStatus();
       state.link.info = r.info || null;
+      state.link.coverOnly = !!r.coverOnly;
       setFile(r.file, { fromLink: true });
-      const extra = `${(r.file.size / 1048576).toFixed(1)} MB`;
+      const extra = r.coverOnly ? t('coverOnlyShort') : `${(r.file.size / 1048576).toFixed(1)} MB`;
       step('link', 'done', extra);
       linkStepDone = [label, extra];
       return { mode: 'file' };
     } catch (e) {
       if (e.code === 'ABORTED' || e.name === 'AbortError') throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
       if (e.code === 'FETCHER_DOWN') { state.fetcher.ok = false; updateFetcherStatus(); }
+      if (e.info) state.link.info = e.info;
       errors.push(e);
     }
   }
@@ -558,7 +560,7 @@ async function runMedia(ids) {
     const r = await resolveLink(ids);
     if (r.mode === 'youtube') return runYoutube(ids, r);
     if (r.mode === 'context') {
-      if (!ids.length) throw Object.assign(new Error(linkErrorText(r.error)), { code: 'LINK' });
+      if (!ids.length) return runLinkBasic(r.error);
       return runLinkContext(ids, r.error);
     }
   }
@@ -603,10 +605,42 @@ async function runLinkContext(ids, err) {
   const ctx = $('#mediaContext').value.trim();
   const text = `Social-media / web post to verify: ${url}
 Platform: ${platform.name}
-${ctx ? `Context supplied by the user: ${ctx}\n` : ''}The video itself could not be downloaded for frame-by-frame analysis. Find out (search the web / open the link) what this post shows, whether this video is known to be AI-generated, edited, staged or misattributed, whether fact-checkers covered it, who posted it originally and when. Put the post's key claims in "claims" — including the implicit claim that the footage is real and shows what the caption says.`;
+${ctx ? `Context supplied by the user: ${ctx}\n` : ''}${state.link.info ? `Post data visible without login: ${JSON.stringify({ title: state.link.info.title, description: state.link.info.description, uploader: state.link.info.uploader })}\n` : ''}The video itself could not be downloaded for frame-by-frame analysis. Find out (search the web / open the link) what this post shows, whether this video is known to be AI-generated, edited, staged or misattributed, whether fact-checkers covered it, who posted it originally and when. Put the post's key claims in "claims" — including the implicit claim that the footage is real and shows what the caption says.`;
   const rep = await runTextCore(ids, { text, imgs: [], forceSearch: true, fileName: url });
   rep.notice = { type: 'noVideo', reason: linkErrorText(err) };
   return rep;
+}
+
+/** No AI model and no video: show what can be checked without a model. */
+async function runLinkBasic(err) {
+  const post = analyzePostText(state.link.info, t);
+  const meta = { findings: post.findings, score: post.score, generators: post.generators, metadataStrings: [], postAi: post.score >= 30 };
+  const consensus = mediaConsensus([], meta, { score: 0 });
+  return {
+    id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    mode: 'media', kind: 'video', fileName: state.link.url, createdAt: Date.now(),
+    consensus, results: [], local: { meta, pixel: { findings: [] }, facts: {} }, frames: [], maps: null,
+    notice: { type: 'noVideoBasic', reason: linkErrorText(err) },
+    tips: verifyLinks(state.link.url, getLang(), { isLink: true }),
+  };
+}
+
+/** No AI model: rule-based check of a forwarded message. */
+async function runTextLocal(text, files) {
+  resetSteps([['prep', t('stepPrep')], ['report', t('stepReport')]]);
+  step('prep', 'active');
+  const imgs = await imagesToDataUrls(files, 720);
+  const { findings, penalty } = analyzeTextLocal(text, t);
+  step('prep', 'done');
+  const credibility = Math.max(20, Math.min(60, 55 - penalty));
+  step('report', 'done');
+  return {
+    id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    mode: 'text', kind: 'text', fileName: text.slice(0, 60).replace(/\s+/g, ' ') || t('screenshots'), createdAt: Date.now(),
+    consensus: { verdict: credToVerdict(credibility), credibility, agreement: 'agree', ai_written_probability: 50, confidence: 'low', summaries: [{ who: '', text: t('textLocalSummary') }], localOnly: true },
+    results: [], local: { textFindings: findings }, frames: imgs.map(im => ({ index: im.index, time: null, thumb: im.thumb })), maps: null,
+    tips: verifyLinks(text.replace(/https?:\S+/g, '').trim() || text, getLang()),
+  };
 }
 
 async function runMediaFile(ids) {
@@ -628,6 +662,12 @@ async function runMediaFile(ids) {
     const drop = new Set(['editor', 'noCreation', 'genRes']);
     meta.findings = meta.findings.filter(f => !drop.has(f.code));
     meta.findings.unshift({ level: 'info', title: t('f_platformFile'), detail: t('f_platformFileDetail') });
+    if (state.link.coverOnly) meta.findings.unshift({ level: 'warn', title: t('f_coverOnly'), detail: t('f_coverOnlyDetail') });
+    const post = analyzePostText(state.link.info, t);
+    meta.findings = [...post.findings, ...meta.findings];
+    meta.score = (meta.score || 0) + post.score;
+    meta.generators = [...new Set([...(meta.generators || []), ...post.generators])];
+    meta.postAi = post.score >= 30;
   }
   step('meta', 'done');
 
@@ -674,7 +714,7 @@ async function runMediaFile(ids) {
   const ctx = $('#mediaContext').value.trim();
   const base = {
     kind, fileName: file.name, facts, metaFindings: meta.findings, pixelFindings: pixel.findings, pixelMetrics: pixel.metrics,
-    frames, context: ctx, metadataStrings: meta.metadataStrings, post: postInfoForPrompt(),
+    frames, context: ctx, metadataStrings: meta.metadataStrings, post: postInfoForPrompt(), thumbnailOnly: !!state.link?.coverOnly,
   };
   const system = mediaSystemPrompt(getLang());
   const user = mediaUserPrompt({ ...base, nativeVideo: false });
@@ -700,6 +740,8 @@ async function runMediaFile(ids) {
     local: { meta: { findings: meta.findings, metadataStrings: meta.metadataStrings, score: meta.score }, pixel, facts },
     frames: frames.map(f => ({ index: f.index, time: f.time, thumb: f.thumb })),
     maps,
+    notice: state.link?.coverOnly ? { type: 'coverOnly' } : null,
+    tips: results.some(r => r.ok) ? null : verifyLinks(state.link ? state.link.url : file.name, getLang(), { isLink: true }),
   };
 }
 
@@ -723,9 +765,9 @@ function mediaConsensus(results, meta, pixel) {
   } else {
     // Local-only estimate: deliberately conservative.
     p = Math.max(5, Math.min(95, 50 + (meta.score || 0) + (pixel.score || 0)));
-    if (!meta.strongAi && !meta.generators?.length) p = Math.max(30, Math.min(70, p));
-    confidence = 'low';
-    summaries.push({ who: '', text: t('localOnlySummary') });
+    if (!meta.strongAi && !meta.generators?.length && !meta.postAi) p = Math.max(30, Math.min(70, p));
+    confidence = meta.strongAi || meta.postAi ? 'medium' : 'low';
+    summaries.push({ who: '', text: t(meta.strongAi || meta.generators?.length || meta.postAi ? 'localOnlyAiSummary' : 'localOnlySummary') });
   }
   let metaOverride = false;
   if (meta.strongAi && p < 90) { p = 92; metaOverride = true; }
@@ -737,6 +779,7 @@ function mediaConsensus(results, meta, pixel) {
 async function runText(ids) {
   const text = $('#newsText').value.trim();
   const imgs0 = state.textImages;
+  if (!ids.length) return runTextLocal(text, imgs0);
   return runTextCore(ids, { text, files: imgs0, forceSearch: false });
 }
 

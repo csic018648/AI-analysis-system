@@ -117,7 +117,8 @@ export function renderReport(el, rep, t) {
   </div>`;
 
   if (rep.notice) {
-    html += `<div class="notice">⚠️ ${esc(t(rep.notice.type === 'noVideo' ? 'noticeNoVideo' : 'noticeThumbOnly'))}${rep.notice.reason ? `<div class="small muted" style="margin-top:4px">${esc(rep.notice.reason)}</div>` : ''}</div>`;
+    const nk = { noVideo: 'noticeNoVideo', noVideoBasic: 'noticeNoVideoBasic', coverOnly: 'noticeCoverOnly', thumbOnly: 'noticeThumbOnly' }[rep.notice.type] || 'noticeThumbOnly';
+    html += `<div class="notice">⚠️ ${esc(t(nk))}${rep.notice.reason ? `<div class="small muted" style="margin-top:4px">${esc(rep.notice.reason)}</div>` : ''}</div>`;
   }
   if (rep.source) html += sourceHtml(rep.source, t);
   if (rep.results.length) {
@@ -133,10 +134,13 @@ export function renderReport(el, rep, t) {
         <p>${esc(cl.explanation)}</p>${cl.sources.length ? `<div class="small">${esc(t('sources'))}: ${cl.sources.map(linkify).join(' · ')}</div>` : ''}
         <div class="src small muted">— ${esc(cl.who)}</div></div>`).join('')}</div>`;
     }
+    if (rep.local?.textFindings) html += `<div class="section-title">🔎 ${esc(t('textLocalTitle'))}</div>${findingsHtml(rep.local.textFindings)}`;
     const flags = ok.flatMap(r => r.result.red_flags.map(x => ({ ...x, source: r.providerName, frame_index: -1, category: 'context_plausibility' })));
     const trust = ok.flatMap(r => r.result.trust_signals.map(x => ({ ...x, source: r.providerName, frame_index: -1, category: 'context_plausibility' })));
-    html += `<div class="section-title">🚩 ${esc(t('redFlags'))}</div>${evidenceHtml(sortEv(flags), [], 'fake', t)}`;
-    html += `<div class="section-title">✅ ${esc(t('trustSignals'))}</div>${evidenceHtml(sortEv(trust), [], 'real', t)}`;
+    if (ok.length) {
+      html += `<div class="section-title">🚩 ${esc(t('redFlags'))}</div>${evidenceHtml(sortEv(flags), [], 'fake', t)}`;
+      html += `<div class="section-title">✅ ${esc(t('trustSignals'))}</div>${evidenceHtml(sortEv(trust), [], 'real', t)}`;
+    }
     const gsrc = [...new Set(ok.flatMap(r => r.sources || []))];
     if (gsrc.length) html += `<div class="section-title">🔗 ${esc(t('sources'))}</div>${listHtml(gsrc.slice(0, 20))}`;
   } else {
@@ -162,7 +166,7 @@ export function renderReport(el, rep, t) {
   }
 
   const lim = [...new Set(ok.flatMap(r => r.result.limitations))];
-  const tips = [...new Set([...ok.flatMap(r => r.result.verification_tips), ...reverseSearchTips(mode, t)])];
+  const tips = [...new Set([...ok.flatMap(r => r.result.verification_tips), ...(rep.tips || []), ...reverseSearchTips(mode, t)])];
   if (tips.length) html += `<div class="section-title">🧭 ${esc(t('nextSteps'))}</div>${listHtml(tips)}`;
   if (lim.length) html += `<div class="section-title">📌 ${esc(t('limitations'))}</div>${listHtml(lim)}`;
 
@@ -224,7 +228,7 @@ export function toMarkdown(rep, t) {
   L.push('');
   L.push(`- ${t('file')}: ${rep.fileName || '-'}`);
   if (rep.source) L.push(`- ${t('sourceTitle')}: ${rep.source.platform} ${rep.source.url}${rep.source.info?.uploader ? ` (${rep.source.info.uploader})` : ''}`);
-  if (rep.notice) L.push(`- ⚠️ ${t(rep.notice.type === 'noVideo' ? 'noticeNoVideo' : 'noticeThumbOnly')}`);
+  if (rep.notice) L.push(`- ⚠️ ${t({ noVideo: 'noticeNoVideo', noVideoBasic: 'noticeNoVideoBasic', coverOnly: 'noticeCoverOnly' }[rep.notice.type] || 'noticeThumbOnly')}`);
   L.push(`- ${t('date')}: ${new Date(rep.createdAt).toLocaleString()}`);
   L.push(`- ${t('verdictTitle')}: **${t((mode === 'text' ? 'tv_' : 'v_') + c.verdict)}**`);
   L.push(`- ${mode === 'text' ? t('credibility') : t('aiProb')}: ${mode === 'text' ? c.credibility : c.ai_probability}%`);
@@ -242,6 +246,7 @@ export function toMarkdown(rep, t) {
   if (mode === 'text') {
     L.push('', `## ${t('claimsTitle')}`);
     for (const r of ok) for (const cl of r.result.claims) L.push(`- ${cl.claim} → **${t('ca_' + cl.assessment)}**: ${cl.explanation}${cl.sources.length ? ` (${cl.sources.join(', ')})` : ''}`);
+    if (rep.local?.textFindings) { L.push('', `## ${t('textLocalTitle')}`); for (const f of rep.local.textFindings) L.push(`- **${f.title}**: ${f.detail}`); }
     L.push('', `## ${t('redFlags')}`);
     for (const r of ok) for (const e of r.result.red_flags) L.push(`- **${e.title}**: ${e.detail}`);
     L.push('', `## ${t('trustSignals')}`);
@@ -254,7 +259,7 @@ export function toMarkdown(rep, t) {
     L.push('', `## ${t('localForensics')}`);
     for (const f of [...(rep.local.meta?.findings || []), ...(rep.local.pixel?.findings || [])]) L.push(`- [${f.level}] **${f.title}**: ${f.detail}`);
   }
-  const tips = [...new Set(ok.flatMap(r => r.result.verification_tips))];
+  const tips = [...new Set([...ok.flatMap(r => r.result.verification_tips), ...(rep.tips || [])])];
   if (tips.length) { L.push('', `## ${t('nextSteps')}`); for (const x of tips) L.push(`- ${x}`); }
   const lim = [...new Set(ok.flatMap(r => r.result.limitations))];
   if (lim.length) { L.push('', `## ${t('limitations')}`); for (const x of lim) L.push(`- ${x}`); }

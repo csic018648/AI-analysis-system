@@ -97,7 +97,7 @@ async function assertPublicUrl(u) {
   return url;
 }
 
-function httpError(status, code, detail) { const e = new Error(code); e.status = status; e.code = code; e.detail = detail; return e; }
+function httpError(status, code, detail, info) { const e = new Error(code); e.status = status; e.code = code; e.detail = detail; e.info = info; return e; }
 
 const files = new Map(); // id -> { path, mime, size, dir }
 let active = 0;
@@ -137,6 +137,93 @@ function pickInfo(j) {
   };
 }
 
+/* ------------------------------ Page-preview fallback ------------------------------ */
+// When yt-dlp is blocked (e.g. Instagram asking for login), many platforms still
+// publish a preview video and/or cover image plus the caption in Open Graph tags.
+
+const UA_PREVIEW = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+const UA_BROWSER = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
+async function safeFetch(u, headers, timeoutMs = 20000) {
+  let cur = u;
+  for (let hop = 0; hop < 6; hop++) {
+    await assertPublicUrl(cur);
+    const res = await fetch(cur, { headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    const loc = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && loc) { cur = new URL(loc, cur).href; continue; }
+    return { res, url: cur };
+  }
+  throw httpError(422, 'DOWNLOAD_FAILED', 'too many redirects');
+}
+
+function decodeEntities(s) {
+  return String(s || '').replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|apos|#39);/gi, (m, e) => {
+    const k = e.toLowerCase();
+    if (k === 'amp') return '&'; if (k === 'lt') return '<'; if (k === 'gt') return '>';
+    if (k === 'quot') return '"'; if (k === 'apos' || k === '#39') return "'";
+    const n = k.startsWith('#x') ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+    return Number.isFinite(n) ? String.fromCodePoint(n) : m;
+  });
+}
+
+function metaTags(html) {
+  const out = {};
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    const key = (tag.match(/\b(?:property|name|itemprop)\s*=\s*["']([^"']+)["']/i) || [])[1];
+    const val = (tag.match(/\bcontent\s*=\s*["']([^"']*)["']/i) || [])[1];
+    if (key && val != null && !(key.toLowerCase() in out)) out[key.toLowerCase()] = decodeEntities(val);
+  }
+  return out;
+}
+
+async function saveRemote(u, file, maxBytes) {
+  const { res } = await safeFetch(u, { 'user-agent': UA_BROWSER }, 60000);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const len = Number(res.headers.get('content-length') || 0);
+  if (len > maxBytes) throw new Error('too large');
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes || buf.length < 1000) throw new Error('bad size');
+  fs.writeFileSync(file, buf);
+  return res.headers.get('content-type') || '';
+}
+
+async function previewFallback(url, dir) {
+  for (const ua of [UA_PREVIEW, UA_BROWSER]) {
+    let html;
+    try {
+      const { res } = await safeFetch(url, { 'user-agent': ua, 'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8', accept: 'text/html' });
+      if (!res.ok) continue;
+      html = (await res.text()).slice(0, 3e6);
+    } catch { continue; }
+    const m = metaTags(html);
+    const video = m['og:video:secure_url'] || m['og:video:url'] || m['og:video'] || m['twitter:player:stream'];
+    const image = m['og:image:secure_url'] || m['og:image'] || m['twitter:image'] || m['twitter:image:src'];
+    const desc = m['og:description'] || m['twitter:description'] || m.description;
+    const title = m['og:title'] || m['twitter:title'];
+    if (!video && !image && !desc) continue;
+    const info = {
+      title: title && title.slice(0, 500), description: desc && desc.slice(0, 3000), platform: m['og:site_name'] || new URL(url).hostname,
+      webpage_url: m['og:url'] || url, source: 'page-preview',
+    };
+    if (video && !/\.(html?|php)(\?|$)/i.test(video)) {
+      try {
+        const ct = await saveRemote(new URL(video, url).href, path.join(dir, 'media.mp4'), 250 * 1024 * 1024);
+        if (/video|octet-stream|mp4/i.test(ct)) return { kind: 'video', file: path.join(dir, 'media.mp4'), info, coverOnly: false };
+        fs.rmSync(path.join(dir, 'media.mp4'), { force: true });
+      } catch { /* fall through to image */ }
+    }
+    if (image) {
+      try {
+        await saveRemote(new URL(image, url).href, path.join(dir, 'media.jpg'), 20 * 1024 * 1024);
+        return { kind: 'image', file: path.join(dir, 'media.jpg'), info, coverOnly: true };
+      } catch { /* ignore */ }
+    }
+    return { kind: 'none', info };
+  }
+  return null;
+}
+
 async function downloadLink(rawUrl) {
   const url = await assertPublicUrl(rawUrl);
   const id = crypto.randomBytes(9).toString('hex');
@@ -167,8 +254,17 @@ async function downloadLink(rawUrl) {
       kind = 'image';
     }
     if (!mediaFile) {
+      const detail = (r.err || '').split('\n').filter(l => /ERROR/.test(l)).slice(-2).join(' ').slice(0, 400);
+      const pv = await previewFallback(url.href, dir).catch(() => null);
+      if (pv && pv.kind !== 'none') {
+        const size = fs.statSync(pv.file).size;
+        const mime = TYPES[path.extname(pv.file)] || 'application/octet-stream';
+        files.set(id, { path: pv.file, mime, size, dir, name: 'post-' + id.slice(0, 6) + path.extname(pv.file) });
+        setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
+        return { id, kind: pv.kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info: pv.info, coverOnly: pv.coverOnly, fallbackFrom: code };
+      }
       fs.rmSync(dir, { recursive: true, force: true });
-      throw httpError(422, code, (r.err || '').split('\n').filter(l => /ERROR/.test(l)).slice(-2).join(' ').slice(0, 400));
+      throw httpError(422, code, detail, pv?.info);
     }
   }
   let info = {};
@@ -235,7 +331,7 @@ async function handleApi(req, res, p) {
       const out = await downloadLink(String(body.url || ''));
       return sendJson(res, 200, out);
     } catch (e) {
-      return sendJson(res, e.status || 500, { error: e.code || 'SERVER_ERROR', detail: e.detail || (e.status ? undefined : String(e.message)) });
+      return sendJson(res, e.status || 500, { error: e.code || 'SERVER_ERROR', detail: e.detail || (e.status ? undefined : String(e.message)), info: e.info });
     } finally { active--; }
   }
   const m = p.match(/^api\/file\/([a-f0-9]{18})$/);
