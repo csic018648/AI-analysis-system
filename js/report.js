@@ -116,6 +116,10 @@ export function renderReport(el, rep, t) {
     <div class="summary">${c.summaries.map(s => `<p>${s.who ? `<b>${esc(s.who)}：</b>` : ''}${esc(s.text)}</p>`).join('')}</div>
   </div>`;
 
+  if (rep.notice) {
+    html += `<div class="notice">⚠️ ${esc(t(rep.notice.type === 'noVideo' ? 'noticeNoVideo' : 'noticeThumbOnly'))}${rep.notice.reason ? `<div class="small muted" style="margin-top:4px">${esc(rep.notice.reason)}</div>` : ''}</div>`;
+  }
+  if (rep.source) html += sourceHtml(rep.source, t);
   if (rep.results.length) {
     html += `<div class="section-title">🤖 ${esc(t('perModel'))}</div>${modelCards(rep.results, mode, t)}`;
   }
@@ -172,6 +176,29 @@ export function renderReport(el, rep, t) {
   el.innerHTML = html;
 }
 
+function fmtDate(d) {
+  return /^\d{8}$/.test(d || '') ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : d;
+}
+function fmtNum(n) { return n == null ? '' : Number(n).toLocaleString(); }
+
+function sourceHtml(src, t) {
+  const i = src.info || {};
+  const facts = [
+    i.uploader ? `👤 ${esc(i.uploader)}${i.channel_follower_count ? ` (${fmtNum(i.channel_follower_count)} ${esc(t('followers'))})` : ''}` : '',
+    i.upload_date ? `📅 ${esc(t('postedOn'))} ${esc(fmtDate(i.upload_date))}` : '',
+    i.view_count != null ? `👁 ${fmtNum(i.view_count)}` : '',
+    i.like_count != null ? `❤️ ${fmtNum(i.like_count)}` : '',
+    i.duration ? `⏱ ${Math.round(i.duration)}s` : '',
+  ].filter(Boolean).map(x => `<span class="pill">${x}</span>`).join(' ');
+  const desc = [i.title && i.title !== i.description ? i.title : '', i.description].filter(Boolean).join('\n\n');
+  return `<div class="section-title">📍 ${esc(t('sourceTitle'))}</div>
+    <div class="source-card"><div class="st">${esc(src.icon || '🔗')} ${esc(src.platform)}</div>
+    <div class="small"><a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(src.url)}</a></div>
+    ${facts ? `<div class="row wrap gap" style="margin-top:8px">${facts}</div>` : ''}
+    ${desc ? `<div class="desc">${esc(desc.slice(0, 1500))}</div>` : ''}
+    ${i.tags?.length ? `<div class="small muted" style="margin-top:6px">${i.tags.slice(0, 20).map(x => '#' + esc(x)).join(' ')}</div>` : ''}</div>`;
+}
+
 function sortEv(list) {
   return [...list].sort((a, b) => (STRENGTH_ORDER[a.strength] ?? 1) - (STRENGTH_ORDER[b.strength] ?? 1));
 }
@@ -196,6 +223,8 @@ export function toMarkdown(rep, t) {
   L.push(`# TruthLens ${t('reportTitle')}`);
   L.push('');
   L.push(`- ${t('file')}: ${rep.fileName || '-'}`);
+  if (rep.source) L.push(`- ${t('sourceTitle')}: ${rep.source.platform} ${rep.source.url}${rep.source.info?.uploader ? ` (${rep.source.info.uploader})` : ''}`);
+  if (rep.notice) L.push(`- ⚠️ ${t(rep.notice.type === 'noVideo' ? 'noticeNoVideo' : 'noticeThumbOnly')}`);
   L.push(`- ${t('date')}: ${new Date(rep.createdAt).toLocaleString()}`);
   L.push(`- ${t('verdictTitle')}: **${t((mode === 'text' ? 'tv_' : 'v_') + c.verdict)}**`);
   L.push(`- ${mode === 'text' ? t('credibility') : t('aiProb')}: ${mode === 'text' ? c.credibility : c.ai_probability}%`);

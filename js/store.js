@@ -11,7 +11,7 @@ export function defaultSettings() {
   }
   const nav = (navigator.language || 'zh-TW').toLowerCase();
   const lang = nav.startsWith('zh') ? (/(cn|sg|hans)/.test(nav) ? 'zh-CN' : 'zh-TW') : 'en';
-  return { providers, frames: 12, res: 1024, geminiVideo: true, remember: true, lang, selected: [], search: false };
+  return { providers, frames: 12, res: 1024, geminiVideo: true, remember: true, lang, selected: [], search: false, fetcherUrl: '', fetcherToken: '' };
 }
 
 export function loadSettings() {
@@ -22,6 +22,7 @@ export function loadSettings() {
     for (const id of Object.keys(d.providers)) Object.assign(d.providers[id], s.providers?.[id] || {});
     const keys = JSON.parse(localStorage.getItem(KKEY) || sessionStorage.getItem(KKEY) || '{}');
     for (const id of Object.keys(d.providers)) d.providers[id].key = keys[id] || '';
+    d.fetcherToken = keys._fetcherToken || '';
   } catch { /* corrupted -> defaults */ }
   return d;
 }
@@ -30,6 +31,7 @@ export function saveSettings(s) {
   const copy = JSON.parse(JSON.stringify(s));
   const keys = {};
   for (const [id, p] of Object.entries(copy.providers)) { keys[id] = p.key || ''; delete p.key; }
+  keys._fetcherToken = copy.fetcherToken || ''; delete copy.fetcherToken;
   localStorage.setItem(SKEY, JSON.stringify(copy));
   if (s.remember) { localStorage.setItem(KKEY, JSON.stringify(keys)); sessionStorage.removeItem(KKEY); }
   else { sessionStorage.setItem(KKEY, JSON.stringify(keys)); localStorage.removeItem(KKEY); }

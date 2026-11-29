@@ -1,0 +1,14 @@
+# One-click deploy to Render (free plan): https://render.com/deploy?repo=https://github.com/csic018648/AI-analysis-system
+services:
+  - type: web
+    name: truthlens
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: RATE_LIMIT
+        value: "30"
+      # Optional: add FETCH_TOKEN in the Render dashboard to require a password
+      # (then enter the same value in TruthLens → Settings → Access token).

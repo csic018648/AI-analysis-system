@@ -124,7 +124,7 @@ async function callClaude(cfg, req, signal) {
   }
   content.push({ type: 'text', text: req.user });
 
-  const build = ({ fallback, structured, effort }) => {
+  const build = ({ fallback, structured, effort, fetch: useFetch }) => {
     const body = { model, max_tokens: 16000, system: req.system, messages: [{ role: 'user', content }] };
     if (structured || effort) {
       body.output_config = {};
@@ -132,7 +132,10 @@ async function callClaude(cfg, req, signal) {
       if (structured) body.output_config.format = { type: 'json_schema', schema: req.schema };
     }
     if (fallback) body.fallbacks = 'default';
-    if (req.search) body.tools = [{ type: 'web_search_20260209', name: 'web_search', max_uses: 6 }];
+    if (req.search) {
+      body.tools = [{ type: 'web_search_20260209', name: 'web_search', max_uses: 6 }];
+      if (useFetch) body.tools.push({ type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 3 });
+    }
     return body;
   };
 
@@ -153,9 +156,9 @@ async function callClaude(cfg, req, signal) {
 
   const fb = claudeSupportsFallback(model);
   const data = await withFallbacks([
-    () => run({ fallback: fb, structured: true, effort: true }),
-    () => run({ fallback: false, structured: true, effort: true }),
-    () => run({ fallback: false, structured: false, effort: false }),
+    () => run({ fallback: fb, structured: true, effort: true, fetch: true }),
+    () => run({ fallback: false, structured: true, effort: true, fetch: false }),
+    () => run({ fallback: false, structured: false, effort: false, fetch: false }),
   ]);
   if (data.stop_reason === 'refusal') {
     throw new ProviderError('REFUSAL', data.stop_details?.explanation || data.stop_details?.category || 'refusal');
@@ -242,27 +245,32 @@ async function callGemini(cfg, req, signal) {
       nativeNote = 'native video upload failed: ' + e.message;
     }
   }
+  if (req.videoUrl) {
+    // Public YouTube videos can be analyzed by Gemini directly from the URL.
+    parts.push({ fileData: { fileUri: req.videoUrl } });
+    usedNative = true;
+  }
   for (const im of req.images) {
     if (im.label) parts.push({ text: im.label });
     parts.push({ inlineData: { mimeType: 'image/jpeg', data: b64(im.dataUrl) } });
   }
   parts.push({ text: usedNative ? req.userNative || req.user : req.user });
 
-  const run = async (jsonMode) => {
+  const run = async (jsonMode, urlContext) => {
     const body = {
       systemInstruction: { parts: [{ text: req.system }] },
       contents: [{ role: 'user', parts }],
       generationConfig: {},
     };
     if (jsonMode && !req.search) body.generationConfig.responseMimeType = 'application/json';
-    if (req.search) body.tools = [{ google_search: {} }];
+    if (req.search) body.tools = urlContext ? [{ google_search: {} }, { url_context: {} }] : [{ google_search: {} }];
     return doFetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST', signal,
       headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.key },
       body: JSON.stringify(body),
     });
   };
-  const data = await withFallbacks([() => run(true), () => run(false)]);
+  const data = await withFallbacks([() => run(true, true), () => run(false, true), () => run(false, false)]);
   const cand = data.candidates?.[0];
   if (!cand) throw new ProviderError('REFUSAL', data.promptFeedback?.blockReason || 'no candidates');
   if (['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION'].includes(cand.finishReason) && !cand.content) {

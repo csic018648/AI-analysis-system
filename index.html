@@ -49,6 +49,27 @@
 
     <!-- MEDIA INPUT -->
     <section id="mediaInput" class="card">
+      <div class="url-box" id="urlBox">
+        <div class="url-title" data-i18n="urlTitle">🔗 貼上影片連結</div>
+        <div class="url-row">
+          <input type="url" id="urlInput" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="urlPlaceholder" placeholder="https://www.tiktok.com/…  YouTube、IG、FB、X、Threads、抖音…" />
+          <button class="btn" id="urlPasteBtn" type="button" data-i18n="paste">📋 貼上</button>
+        </div>
+        <div class="url-hint muted small"><span id="fetcherStatus"></span> <a href="#" id="shareHelpLink" data-i18n="shareHelp">📲 如何從 TikTok / IG / FB 直接分享到這裡？</a></div>
+      </div>
+
+      <div id="linkCard" class="link-card" hidden>
+        <div class="lc-icon" id="lcIcon">🔗</div>
+        <div class="lc-body">
+          <div class="lc-platform" id="lcPlatform"></div>
+          <div class="lc-url" id="lcUrl"></div>
+          <div class="lc-note muted small" id="lcNote"></div>
+        </div>
+        <button class="btn ghost small" id="clearLinkBtn" data-i18n="changeFile">更換</button>
+      </div>
+
+      <div class="or" id="orDivider"><span data-i18n="orUpload">或上傳影片 / 圖片檔案</span></div>
+
       <label class="dropzone" id="dropzone" for="fileInput">
         <input type="file" id="fileInput" accept="video/*,image/*,.mov,.mp4,.webm,.mkv,.heic,.avif" hidden />
         <div class="dz-icon">⬆️</div>
@@ -121,6 +142,15 @@
       <p class="muted small" data-i18n="settingsIntro">填入你自己購買的 AI 服務 API 金鑰即可使用。可同時設定多個，鑑定時交叉比對。</p>
       <div id="providerForms"></div>
 
+      <h3 data-i18n="fetcherTitle">🔗 連結下載服務（分析社群影片連結用）</h3>
+      <div class="prov">
+        <p class="prov-desc" data-i18n="fetcherDesc">TikTok、IG、FB、X、Threads、抖音等平台不允許網頁直接下載影片，需要一個你自己的免費下載服務（一鍵部署）。YouTube 連結不需要，Gemini 可直接觀看。</p>
+        <label><span data-i18n="fetcherUrl">服務網址</span><input type="url" id="setFetcherUrl" placeholder="https://truthlens-xxxx.onrender.com" spellcheck="false" autocomplete="off" /></label>
+        <label><span data-i18n="fetcherToken">存取密碼（若有設定 FETCH_TOKEN）</span><div class="key-row"><input type="password" id="setFetcherToken" autocomplete="off" spellcheck="false" /><button type="button" class="btn small" id="testFetcherBtn" data-i18n="testConn">測試連線</button></div></label>
+        <div class="status" id="fetcherTestStatus"></div>
+        <p class="small"><a href="https://github.com/csic018648/AI-analysis-system#連結下載服務" target="_blank" rel="noopener" data-i18n="fetcherGuide">📖 部署教學（約 3 分鐘，免費）</a></p>
+      </div>
+
       <h3 data-i18n="analysisSettings">分析設定</h3>
       <div class="grid2">
         <label><span data-i18n="frameCount">影片擷取影格數</span>
@@ -156,6 +186,17 @@
       </div>
       <div id="historyList" class="history-list"></div>
       <div class="row end"><button class="btn danger small" id="clearHistoryBtn" data-i18n="clearHistory">清除全部紀錄</button></div>
+    </div>
+  </dialog>
+
+  <!-- SHARE HELP -->
+  <dialog id="shareHelpDlg" class="sheet">
+    <div class="sheet-inner">
+      <div class="sheet-head">
+        <h2 data-i18n="shareHelpTitle">從社群 App 分享到 TruthLens</h2>
+        <form method="dialog"><button class="icon-btn" aria-label="close">✕</button></form>
+      </div>
+      <div id="shareHelpBody" class="help"></div>
     </div>
   </dialog>
 

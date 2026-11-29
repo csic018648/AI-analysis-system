@@ -9,12 +9,14 @@ import {
 } from './prompt.js';
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
 import { loadSettings, saveSettings, isConfigured, saveReport, listReports, getReport, deleteReport, clearReports } from './store.js';
+import { extractUrl, platformOf, youtubeId, isDirectMedia, fetcherHealth, fetchViaService, fetchDirect, youtubeThumb, canonicalYoutube, LinkError } from './link.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
 let settings = loadSettings();
-const state = { mode: 'media', file: null, kind: null, previewUrl: null, metaPromise: null, textImages: [], abort: null, report: null, busy: false };
+let linkStepDone = null; // [label, extra, status] of the link-download step, kept across step lists
+const state = { mode: 'media', file: null, kind: null, previewUrl: null, metaPromise: null, textImages: [], abort: null, report: null, busy: false, link: null, fetcher: null };
 
 /* ------------------------------ Init ------------------------------ */
 
@@ -24,7 +26,8 @@ applyI18n();
 buildProviderForms();
 renderChips();
 bindEvents();
-handleSharedLaunch();
+const fetcherProbe = initFetcher();
+handleLaunch();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
@@ -80,16 +83,45 @@ function bindEvents() {
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f && state.mode === 'media') setFile(f); });
   $('#fileInput').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ''; });
-  $('#clearFileBtn').addEventListener('click', clearFile);
+  $('#clearFileBtn').addEventListener('click', () => { clearFile(); clearLink(); });
   document.addEventListener('paste', (e) => {
     const items = [...(e.clipboardData?.items || [])];
     const fileItem = items.find(i => i.kind === 'file');
-    if (!fileItem) return;
+    if (!fileItem) {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (state.mode === 'media' && tag !== 'input' && tag !== 'textarea') {
+        const u = extractUrl(e.clipboardData?.getData('text') || '');
+        if (u) { $('#urlInput').value = u; setLink(u); e.preventDefault(); }
+      }
+      return;
+    }
     const f = fileItem.getAsFile();
     if (!f) return;
     if (state.mode === 'media') { setFile(f); e.preventDefault(); }
     else if (f.type.startsWith('image/')) { state.textImages.push(f); updateTextImages(); e.preventDefault(); }
   });
+
+  const urlIn = $('#urlInput');
+  const takeUrl = (autoRun) => {
+    const u = extractUrl(urlIn.value.trim());
+    if (!u) { if (urlIn.value.trim()) toast(t('invalidLink')); return; }
+    setLink(u);
+    if (autoRun) run();
+  };
+  urlIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); takeUrl(true); } });
+  urlIn.addEventListener('change', () => takeUrl(false));
+  urlIn.addEventListener('paste', () => setTimeout(() => takeUrl(false), 0));
+  $('#urlPasteBtn').addEventListener('click', async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      const u = extractUrl(txt);
+      if (!u) { toast(t('clipboardNoLink')); return; }
+      urlIn.value = u; setLink(u);
+    } catch { urlIn.focus(); toast(t('pasteManually')); }
+  });
+  $('#clearLinkBtn').addEventListener('click', () => { clearLink(); clearFile(); });
+  $('#shareHelpLink').addEventListener('click', (e) => { e.preventDefault(); openShareHelp(); });
+  $('#testFetcherBtn').addEventListener('click', testFetcher);
 
   $('#textImages').addEventListener('change', (e) => { state.textImages.push(...e.target.files); updateTextImages(); e.target.value = ''; });
 
@@ -127,7 +159,7 @@ function bindEvents() {
     try {
       const s = JSON.parse(await f.text());
       for (const id of Object.keys(settings.providers)) Object.assign(settings.providers[id], s.providers?.[id] || {});
-      for (const k of ['frames', 'res', 'geminiVideo', 'remember']) if (k in s) settings[k] = s[k];
+      for (const k of ['frames', 'res', 'geminiVideo', 'remember', 'fetcherUrl', 'fetcherToken']) if (k in s) settings[k] = s[k];
       saveSettings(settings); buildProviderForms(); renderChips(); toast(t('imported'));
     } catch { toast(t('importFailed')); }
     e.target.value = '';
@@ -152,10 +184,12 @@ function setMode(mode) {
 
 /* ------------------------------ File handling ------------------------------ */
 
-function setFile(file) {
+function setFile(file, { fromLink = false } = {}) {
   const kind = detectKind(file);
   if (kind === 'unknown') { toast(t('unsupported')); return; }
   clearFile();
+  if (!fromLink) clearLink();
+  $('#urlBox').hidden = true; $('#orDivider').hidden = true;
   state.file = file; state.kind = kind;
   state.previewUrl = URL.createObjectURL(file);
   const pm = $('#previewMedia');
@@ -186,34 +220,165 @@ function clearFile() {
   state.file = null; state.kind = null; state.previewUrl = null; state.metaPromise = null;
   $('#previewMedia').innerHTML = '';
   $('#preview').hidden = true;
-  $('#dropzone').hidden = false;
+  if (!state.link) { $('#dropzone').hidden = false; $('#urlBox').hidden = false; $('#orDivider').hidden = false; }
+}
+
+/* ------------------------------ Links ------------------------------ */
+
+function setLink(url) {
+  const plat = platformOf(url);
+  if (!plat) { toast(t('invalidLink')); return; }
+  clearFile();
+  state.link = { url, platform: plat, info: null };
+  setMode('media');
+  $('#urlBox').hidden = true; $('#orDivider').hidden = true; $('#dropzone').hidden = true;
+  $('#linkCard').hidden = false;
+  $('#lcIcon').textContent = plat.icon;
+  $('#lcPlatform').textContent = plat.name;
+  $('#lcUrl').textContent = url;
+  $('#lcNote').textContent = linkPlanText(url, plat);
+}
+
+function clearLink() {
+  state.link = null;
+  $('#linkCard').hidden = true;
+  $('#urlInput').value = '';
+  if (!state.file) { $('#urlBox').hidden = false; $('#orDivider').hidden = false; $('#dropzone').hidden = false; }
+}
+
+function fetcherAvailable() { return !!state.fetcher?.base; }
+
+function linkPlanText(url, plat) {
+  const ids = configuredIds().filter(id => settings.selected.includes(id));
+  if (fetcherAvailable()) return t('planFetcher');
+  if (plat.id === 'youtube' && ids.includes('gemini')) return t('planYoutubeGemini');
+  if (isDirectMedia(url)) return t('planDirect');
+  return t('planNoFetcher');
+}
+
+function updateFetcherStatus() {
+  const el = $('#fetcherStatus');
+  const f = state.fetcher;
+  if (!f) { el.innerHTML = `<span class="dot"></span>${esc(t('fetcherNone'))}`; return; }
+  const cls = f.ok === true ? 'ok' : f.ok === false ? 'bad' : 'wait';
+  const txt = f.ok === true ? t('fetcherOk') : f.ok === false ? t('fetcherBad') : t('fetcherWaking');
+  el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
+  if (state.link) $('#lcNote').textContent = linkPlanText(state.link.url, state.link.platform);
+}
+
+// Resolves as soon as we know which downloader to use (remote ones may keep waking up in the background).
+function initFetcher() {
+  const base = (settings.fetcherUrl || '').trim();
+  state.fetcher = base ? { base, token: settings.fetcherToken, ok: null } : null;
+  updateFetcherStatus();
+  return probeFetchers(base);
+}
+
+async function probeFetchers(base) {
+  // A TruthLens server serving this page (e.g. `node server.js` or Docker) is used automatically.
+  if (/^https?:$/.test(location.protocol)) {
+    const here = new URL('.', location.href).href;
+    try {
+      const j = await fetcherHealth(here, settings.fetcherToken, 4000);
+      if (!j.ytdlp) throw new Error('no yt-dlp');
+      state.fetcher = { base: here, token: settings.fetcherToken, ok: true, sameOrigin: true };
+      updateFetcherStatus();
+      return;
+    } catch { /* not served by a TruthLens server */ }
+  }
+  if (!base) { state.fetcher = null; updateFetcherStatus(); return; }
+  // Wake / check the remote downloader in the background (free hosts sleep).
+  const f = state.fetcher;
+  fetcherHealth(base, settings.fetcherToken, 75000).then(j => { f.ok = !!j.ytdlp; }, () => { f.ok = false; }).finally(updateFetcherStatus);
+}
+
+async function testFetcher() {
+  const base = $('#setFetcherUrl').value.trim();
+  const token = $('#setFetcherToken').value.trim();
+  const st = $('#fetcherTestStatus');
+  if (!base) { st.className = 'status'; st.textContent = ''; return; }
+  st.className = 'status'; st.textContent = t('fetcherTesting');
+  try {
+    const j = await fetcherHealth(base, token, 90000);
+    if (!j.ytdlp) throw new LinkError('YTDLP_MISSING');
+    st.className = 'status ok'; st.textContent = t('fetcherTestOk', { v: j.ytdlp });
+  } catch (e) {
+    st.className = 'status bad'; st.textContent = '✕ ' + linkErrorText(e);
+  }
+}
+
+function linkErrorText(e) {
+  const code = e?.code || 'DOWNLOAD_FAILED';
+  return (t('lerr_' + code) || t('lerr_DOWNLOAD_FAILED')) + (e?.detail ? ` (${String(e.detail).slice(0, 160)})` : '');
+}
+
+function openShareHelp() {
+  const base = new URL('.', location.href).href;
+  const tpl = base + '?url=';
+  const bm = `javascript:location.href='${tpl}'+encodeURIComponent(location.href)`;
+  $('#shareHelpBody').innerHTML = `
+    <h3>🤖 Android</h3>
+    <ol>${t('helpAndroid').split('\n').map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+    <h3>🍎 iPhone / iPad</h3>
+    <p class="muted small">${esc(t('helpIosIntro'))}</p>
+    <ol>${t('helpIos').split('\n').map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+    <div class="code" id="tplCode">${esc(tpl)}</div>
+    <button class="btn small" data-copy="${esc(tpl)}">📋 ${esc(t('copy'))}</button>
+    <p class="muted small">${esc(t('helpIosNote'))}</p>
+    <h3>💻 ${esc(t('helpDesktop'))}</h3>
+    <p class="small">${esc(t('helpBookmarklet'))}</p>
+    <div class="code">${esc(bm)}</div>
+    <button class="btn small" data-copy="${esc(bm)}">📋 ${esc(t('copy'))}</button>
+    <h3>📋 ${esc(t('helpAnyTitle'))}</h3>
+    <p class="small">${esc(t('helpAny'))}</p>`;
+  $('#shareHelpBody').onclick = async (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (!b) return;
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast(t('copied')); } catch { toast(b.dataset.copy); }
+  };
+  $('#shareHelpDlg').showModal();
 }
 
 function updateTextImages() {
   $('#textImagesInfo').textContent = state.textImages.length ? t('imagesAttached', { n: state.textImages.length }) : '';
 }
 
-async function handleSharedLaunch() {
+async function handleLaunch() {
   const params = new URLSearchParams(location.search);
-  if (!params.has('shared')) return;
+  if (!params.has('shared') && !params.has('url') && !params.has('text')) return;
   history.replaceState(null, '', location.pathname);
-  try {
-    const cache = await caches.open('truthlens-share');
-    const res = await cache.match('shared-file');
-    const txt = await cache.match('shared-text');
-    if (res) {
-      const blob = await res.blob();
-      const name = decodeURIComponent(res.headers.get('x-filename') || 'shared');
-      setFile(new File([blob], name, { type: blob.type }));
-    }
-    if (txt) {
-      const s = await txt.text();
-      if (s.trim()) {
-        if (res) $('#mediaContext').value = s; else { setMode('text'); $('#newsText').value = s; }
+  let file = null, text = '';
+  if (params.has('shared')) {
+    try {
+      const cache = await caches.open('truthlens-share');
+      const res = await cache.match('shared-file');
+      const txt = await cache.match('shared-text');
+      if (res) {
+        const blob = await res.blob();
+        const name = decodeURIComponent(res.headers.get('x-filename') || 'shared');
+        file = new File([blob], name, { type: blob.type });
       }
-    }
-    await cache.delete('shared-file'); await cache.delete('shared-text');
-  } catch (e) { console.warn('share load failed', e); }
+      if (txt) text = (await txt.text()).trim();
+      await cache.delete('shared-file'); await cache.delete('shared-text');
+    } catch (e) { console.warn('share load failed', e); }
+  }
+  text = [text, params.get('url'), params.get('text'), params.get('title')].filter(Boolean).join('\n').trim();
+  const url = extractUrl(text);
+  if (file) {
+    setFile(file);
+    if (text) $('#mediaContext').value = text;
+  } else if (url) {
+    setLink(url);
+    const rest = text.replace(url, '').trim();
+    if (rest) $('#mediaContext').value = rest;
+  } else if (text) {
+    setMode('text'); $('#newsText').value = text;
+  } else return;
+  if (params.get('auto') === '0') return;
+  await fetcherProbe;
+  // Shared from another app → analyze right away.
+  if (!configuredIds().length && !file) { toast(t('needModelForLink'), 6000); openSettings(); return; }
+  run();
 }
 
 /* ------------------------------ Progress UI ------------------------------ */
@@ -222,6 +387,7 @@ const steps = {};
 function resetSteps(list) {
   const ol = $('#steps');
   ol.innerHTML = '';
+  if (linkStepDone && !list.some(([id]) => id === 'link')) list = [['link', linkStepDone[0]], ...list];
   for (const [id, label] of list) {
     const li = document.createElement('li');
     li.dataset.id = id;
@@ -229,6 +395,7 @@ function resetSteps(list) {
     ol.appendChild(li);
     steps[id] = li;
   }
+  if (linkStepDone && steps.link && !list.__fresh) step('link', linkStepDone[2] || 'done', linkStepDone[1]);
 }
 function step(id, status, extra) {
   const li = steps[id]; if (!li) return;
@@ -251,6 +418,7 @@ function startTimer() {
 }
 
 function errorText(e) {
+  if (e?.code === 'LINK') return e.message;
   const code = e?.code || (e?.message === 'DECODE_FAILED' ? 'DECODE' : 'UNKNOWN');
   const base = t('err_' + code) || t('err_UNKNOWN');
   const msg = e?.message && e.message !== code && e.message !== 'DECODE_FAILED' ? e.message : '';
@@ -262,7 +430,7 @@ function errorText(e) {
 async function run() {
   if (state.busy) return;
   const ids = configuredIds().filter(id => settings.selected.includes(id));
-  if (state.mode === 'media' && !state.file) { toast(t('needFile')); return; }
+  if (state.mode === 'media' && !state.file && !state.link) { toast(t('needFile')); return; }
   if (state.mode === 'text') {
     if (!$('#newsText').value.trim() && !state.textImages.length) { toast(t('needText')); return; }
     if (!ids.length) { toast(t('needModelForText')); openSettings(); return; }
@@ -274,8 +442,10 @@ async function run() {
   $('#progress').hidden = false;
   $('#progress').scrollIntoView({ behavior: 'smooth', block: 'start' });
   const stopTimer = startTimer();
+  linkStepDone = null;
   try {
     const rep = state.mode === 'media' ? await runMedia(ids) : await runText(ids);
+    if (rep && state.link) rep.source = { url: state.link.url, platform: state.link.platform.name, icon: state.link.platform.icon, info: state.link.info || null };
     if (!rep) return;
     state.report = rep;
     showReport(rep);
@@ -315,7 +485,123 @@ async function runProviders(ids, buildReq, normalize) {
   return Promise.all(tasks);
 }
 
+async function resolveLink(ids) {
+  const { url, platform } = state.link;
+  const label = t('stepLink', { p: platform.name });
+  const list = [['link', label]]; list.__fresh = true;
+  resetSteps(list);
+  step('link', 'active');
+  const signal = state.abort.signal;
+  const errors = [];
+  if (fetcherAvailable()) {
+    step('link', 'active', state.fetcher.ok === true ? t('downloading') : t('fetcherWaking'));
+    try {
+      const r = await fetchViaService(state.fetcher.base, state.fetcher.token, url, signal);
+      state.fetcher.ok = true; updateFetcherStatus();
+      state.link.info = r.info || null;
+      setFile(r.file, { fromLink: true });
+      const extra = `${(r.file.size / 1048576).toFixed(1)} MB`;
+      step('link', 'done', extra);
+      linkStepDone = [label, extra];
+      return { mode: 'file' };
+    } catch (e) {
+      if (e.code === 'ABORTED' || e.name === 'AbortError') throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
+      if (e.code === 'FETCHER_DOWN') { state.fetcher.ok = false; updateFetcherStatus(); }
+      errors.push(e);
+    }
+  }
+  if (isDirectMedia(url)) {
+    try {
+      const f = await fetchDirect(url, signal);
+      setFile(f, { fromLink: true });
+      step('link', 'done'); linkStepDone = [label, ''];
+      return { mode: 'file' };
+    } catch (e) {
+      if (e.name === 'AbortError') throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
+      errors.push(new LinkError('DIRECT_BLOCKED'));
+    }
+  }
+  const yid = platform.id === 'youtube' ? youtubeId(url) : null;
+  if (yid) {
+    const thumb = await youtubeThumb(yid);
+    if (ids.includes('gemini') || thumb) {
+      const extra = ids.includes('gemini') ? t('youtubeViaGemini') : t('thumbOnlyShort');
+      step('link', 'done', extra); linkStepDone = [label, extra];
+      return { mode: 'youtube', url: canonicalYoutube(yid), thumb, errors };
+    }
+  }
+  const err = errors[0] || new LinkError('NO_FETCHER');
+  const short = t('lerr_' + err.code) || err.code;
+  step('link', 'fail', short);
+  linkStepDone = [label, short, 'fail'];
+  return { mode: 'context', error: err };
+}
+
+function postInfoForPrompt() {
+  if (!state.link) return null;
+  const i = state.link.info || {};
+  const o = { url: state.link.url, platform: state.link.platform.name };
+  for (const k of ['title', 'description', 'uploader', 'uploader_id', 'channel_follower_count', 'upload_date', 'duration', 'view_count', 'like_count', 'comment_count', 'repost_count', 'tags']) if (i[k] != null && i[k] !== '') o[k] = i[k];
+  return o;
+}
+
 async function runMedia(ids) {
+  if (state.link && !state.file) {
+    const r = await resolveLink(ids);
+    if (r.mode === 'youtube') return runYoutube(ids, r);
+    if (r.mode === 'context') {
+      if (!ids.length) throw Object.assign(new Error(linkErrorText(r.error)), { code: 'LINK' });
+      return runLinkContext(ids, r.error);
+    }
+  }
+  return runMediaFile(ids);
+}
+
+async function runYoutube(ids, yt) {
+  resetSteps([
+    ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) }) + (id === 'gemini' ? ` (${t('withFullVideo')})` : ` (${t('thumbOnlyShort')})`)]),
+    ['report', t('stepReport')],
+  ]);
+  const frames = yt.thumb ? [{ index: 1, time: null, thumb: yt.thumb.thumb, dataUrl: yt.thumb.dataUrl }] : [];
+  const images = frames.map(f => ({ label: 'Frame 1 (video cover thumbnail)', dataUrl: f.dataUrl }));
+  const post = postInfoForPrompt();
+  const ctx = $('#mediaContext').value.trim();
+  const base = { kind: 'video', fileName: '', facts: {}, metaFindings: [], pixelFindings: [], pixelMetrics: {}, frames, context: ctx, post };
+  const system = mediaSystemPrompt(getLang());
+  let thumbUsed = false;
+  const results = await runProviders(ids, (id) => {
+    if (id === 'gemini') {
+      return { system, user: mediaUserPrompt({ ...base, nativeVideo: true }), userNative: mediaUserPrompt({ ...base, nativeVideo: true }), schema: MEDIA_SCHEMA, images, videoUrl: yt.url, search: PROVIDERS[id].search && settings.search };
+    }
+    if (!images.length) throw Object.assign(new Error(''), { code: 'NEED_FETCHER' });
+    thumbUsed = true;
+    return { system, user: mediaUserPrompt({ ...base, thumbnailOnly: true }), schema: MEDIA_SCHEMA, images, search: PROVIDERS[id].search && settings.search };
+  }, normalizeMedia);
+  step('report', 'active');
+  const empty = { findings: [], score: 0, metadataStrings: [] };
+  const consensus = mediaConsensus(results, empty, { score: 0 });
+  step('report', 'done');
+  return {
+    id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    mode: 'media', kind: 'video', fileName: state.link.url, createdAt: Date.now(),
+    consensus, results, local: { meta: empty, pixel: { findings: [] }, facts: {} },
+    frames: frames.map(f => ({ index: f.index, time: null, thumb: f.thumb })), maps: null,
+    notice: thumbUsed ? { type: 'thumbOnly' } : null,
+  };
+}
+
+async function runLinkContext(ids, err) {
+  const { url, platform } = state.link;
+  const ctx = $('#mediaContext').value.trim();
+  const text = `Social-media / web post to verify: ${url}
+Platform: ${platform.name}
+${ctx ? `Context supplied by the user: ${ctx}\n` : ''}The video itself could not be downloaded for frame-by-frame analysis. Find out (search the web / open the link) what this post shows, whether this video is known to be AI-generated, edited, staged or misattributed, whether fact-checkers covered it, who posted it originally and when. Put the post's key claims in "claims" — including the implicit claim that the footage is real and shows what the caption says.`;
+  const rep = await runTextCore(ids, { text, imgs: [], forceSearch: true, fileName: url });
+  rep.notice = { type: 'noVideo', reason: linkErrorText(err) };
+  return rep;
+}
+
+async function runMediaFile(ids) {
   const file = state.file;
   const kind = state.kind;
   const nativeGemini = kind === 'video' && settings.geminiVideo && ids.includes('gemini');
@@ -374,7 +660,7 @@ async function runMedia(ids) {
   const ctx = $('#mediaContext').value.trim();
   const base = {
     kind, fileName: file.name, facts, metaFindings: meta.findings, pixelFindings: pixel.findings, pixelMetrics: pixel.metrics,
-    frames, context: ctx, metadataStrings: meta.metadataStrings,
+    frames, context: ctx, metadataStrings: meta.metadataStrings, post: postInfoForPrompt(),
   };
   const system = mediaSystemPrompt(getLang());
   const user = mediaUserPrompt({ ...base, nativeVideo: false });
@@ -436,20 +722,26 @@ function mediaConsensus(results, meta, pixel) {
 
 async function runText(ids) {
   const text = $('#newsText').value.trim();
+  const imgs0 = state.textImages;
+  return runTextCore(ids, { text, files: imgs0, forceSearch: false });
+}
+
+async function runTextCore(ids, { text, files = [], imgs: given, forceSearch, fileName }) {
   resetSteps([
     ['prep', t('stepPrep')],
     ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) })]),
     ['report', t('stepReport')],
   ]);
   step('prep', 'active');
-  const imgs = await imagesToDataUrls(state.textImages, +settings.res || 1568);
+  const imgs = given || await imagesToDataUrls(files, +settings.res || 1568);
   step('prep', 'done');
+  const useSearch = (id) => PROVIDERS[id].search && (settings.search || forceSearch);
   const results = await runProviders(ids, (id) => ({
-    system: textSystemPrompt(getLang(), PROVIDERS[id].search && settings.search),
+    system: textSystemPrompt(getLang(), useSearch(id)),
     user: textUserPrompt({ text, imageCount: imgs.length }),
     schema: TEXT_SCHEMA,
     images: imgs.map((im, i) => ({ label: `Screenshot ${i + 1}`, dataUrl: im.dataUrl })),
-    search: PROVIDERS[id].search && settings.search,
+    search: useSearch(id),
   }), normalizeText);
   step('report', 'active');
   const ok = results.filter(r => r.ok);
@@ -473,7 +765,7 @@ async function runText(ids) {
   step('report', 'done');
   return {
     id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    mode: 'text', kind: 'text', fileName: text.slice(0, 60).replace(/\s+/g, ' ') || t('screenshots'), createdAt: Date.now(),
+    mode: 'text', kind: 'text', fileName: fileName || text.slice(0, 60).replace(/\s+/g, ' ') || t('screenshots'), createdAt: Date.now(),
     consensus, results, local: {}, frames: imgs.map(im => ({ index: im.index, time: null, thumb: im.thumb })), maps: null,
   };
 }
@@ -506,7 +798,7 @@ function onReportClick(e) {
     }
     if (act === 'new') {
       $('#report').hidden = true; state.report = null;
-      if (state.mode === 'media') clearFile(); else { $('#newsText').value = ''; state.textImages = []; updateTextImages(); }
+      if (state.mode === 'media') { clearLink(); clearFile(); } else { $('#newsText').value = ''; state.textImages = []; updateTextImages(); }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
     return;
@@ -556,6 +848,8 @@ function buildProviderForms() {
   $('#setRes').value = String(settings.res);
   $('#setGeminiVideo').checked = !!settings.geminiVideo;
   $('#setRemember').checked = !!settings.remember;
+  $('#setFetcherUrl').value = settings.fetcherUrl || '';
+  $('#setFetcherToken').value = settings.fetcherToken || '';
 
   box.onclick = async (e) => {
     const btn = e.target.closest('[data-act]');
@@ -614,6 +908,11 @@ function readSettingsForm() {
   settings.res = +$('#setRes').value;
   settings.geminiVideo = $('#setGeminiVideo').checked;
   settings.remember = $('#setRemember').checked;
+  const fu = $('#setFetcherUrl').value.trim().replace(/\/api\/?.*$/, '');
+  const changed = fu !== (settings.fetcherUrl || '') || $('#setFetcherToken').value.trim() !== (settings.fetcherToken || '');
+  settings.fetcherUrl = fu;
+  settings.fetcherToken = $('#setFetcherToken').value.trim();
+  if (changed) setTimeout(initFetcher, 0);
   const ids = configuredIds();
   for (const id of ids) if (!settings.selected.includes(id) && !settings._seen?.includes(id)) settings.selected.push(id);
   settings._seen = ids;

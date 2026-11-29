@@ -94,6 +94,7 @@ How to examine (go through every item that applies):
 8. Image quality: uniform plastic sharpness, missing sensor noise, overly cinematic color grading, extremely "perfect" composition typical of generators, versus natural sensor noise, rolling shutter, motion blur, lens flare, compression consistent with the platform.
 9. Provenance data: weigh the locally extracted metadata provided below. Explicit C2PA/IPTC AI declarations are strong evidence. Missing metadata is NOT evidence of AI (social platforms strip it). Camera metadata supports authenticity but can be forged.
 10. Context plausibility: does the scene match the claimed context? Famous people doing out-of-character things, staged "too perfect" disasters, etc.
+11. Social-media post data (when provided): captions, hashtags and account names often disclose AI (#AI, #aiart, #aivideo, #sora, #veo, #kling, "AI生成", "AI製作"); platform "AI-generated" labels; accounts that mass-post similar viral clips; an upload date earlier than the event the video claims to show (recycled footage); captions that make claims the footage cannot support. Treat captions as claims, not facts.
 
 Calibration rules:
 - Low resolution and heavy compression create artifacts that are NOT AI signs; account for this.
@@ -109,11 +110,18 @@ Return ONLY a JSON object that matches this JSON Schema (no markdown fences, no 
 ${JSON.stringify(MEDIA_SCHEMA)}`;
 }
 
-export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFindings, pixelMetrics, frames, context, nativeVideo, metadataStrings }) {
+export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFindings, pixelMetrics, frames, context, nativeVideo, metadataStrings, post, thumbnailOnly }) {
   const lines = [];
   lines.push(`Media type: ${kind}${fileName ? ` — file name: "${fileName}"` : ''}`);
-  if (nativeVideo) lines.push('The full original video file (with audio, if present) is attached. Also analyze the audio track: voice naturalness, lip-sync, room acoustics, background noise consistency.');
-  if (frames?.length) {
+  if (nativeVideo) lines.push('The full original video (with audio, if present) is attached. Watch all of it. Also analyze the audio track: voice naturalness, lip-sync, room acoustics, background noise consistency. Use timestamps from the video in "timestamp"; frame_index may refer to the attached still frames if any, else -1.');
+  if (thumbnailOnly) lines.push('IMPORTANT: Only the cover thumbnail of the video is available to you (Frame 1). Base visual judgments on it only, be explicit about this limitation, and keep confidence low unless the evidence is clear.');
+  if (post && Object.keys(post).length) {
+    lines.push('\nThe media comes from this social-media / web post (data scraped from the post page):');
+    const p = { ...post };
+    if (p.description) p.description = String(p.description).slice(0, 2500);
+    lines.push(JSON.stringify(p));
+  }
+  if (frames?.length && !thumbnailOnly) {
     if (kind === 'video') lines.push(`${frames.length} still frames were sampled evenly from the video; each is preceded by its label "Frame N @ time". Use these frame numbers in frame_index.`);
     else lines.push('The image is attached (Frame 1 = full image; Frame 2, if present, = a native-resolution center crop for fine detail).');
   }

@@ -31,6 +31,7 @@ globalThis.document = { documentElement: {}, querySelectorAll: () => [] };
 const { t, setLang, _dicts } = await import(path.join(ROOT, 'js/i18n.js'));
 const prompt = await import(path.join(ROOT, 'js/prompt.js'));
 const { analyzeMetadata } = await import(path.join(ROOT, 'js/metadata.js'));
+const link = await import(path.join(ROOT, 'js/link.js'));
 setLang('zh-TW');
 
 console.log('\nUnit tests');
@@ -95,6 +96,21 @@ await test('schemas are strict-mode compatible (all properties required, no extr
   walk(prompt.MEDIA_SCHEMA, 'media'); walk(prompt.TEXT_SCHEMA, 'text');
 });
 
+await test('link: URL extraction from shared text and platform detection', () => {
+  assert.equal(link.extractUrl('看看這個 https://vm.tiktok.com/ZMabc123/ 太扯了'), 'https://vm.tiktok.com/ZMabc123/');
+  assert.equal(link.extractUrl('Check this out! https://www.instagram.com/reel/C1x2y3/?igsh=abc.'), 'https://www.instagram.com/reel/C1x2y3/?igsh=abc');
+  assert.equal(link.extractUrl('7.10 复制打开抖音，看看【某某的作品】 https://v.douyin.com/iRNBho6/ 极速版'), 'https://v.douyin.com/iRNBho6/');
+  assert.equal(link.platformOf('https://vm.tiktok.com/x').id, 'tiktok');
+  assert.equal(link.platformOf('https://fb.watch/abc').id, 'facebook');
+  assert.equal(link.platformOf('https://x.com/a/status/1').id, 'x');
+  assert.equal(link.platformOf('https://www.threads.net/@a/post/1').id, 'threads');
+  assert.equal(link.platformOf('https://example.org/v.mp4').id, 'web');
+  assert.equal(link.youtubeId('https://youtu.be/dQw4w9WgXcQ?t=3'), 'dQw4w9WgXcQ');
+  assert.equal(link.youtubeId('https://www.youtube.com/shorts/abcDEF12345'), 'abcDEF12345');
+  assert.equal(link.youtubeId('https://m.youtube.com/watch?v=abcDEF12345&feature=share'), 'abcDEF12345');
+  assert.equal(link.extractUrl('no link here'), null);
+});
+
 const fileOf = (name, type) => new File([fs.readFileSync(path.join(FIX, name))], name, { type });
 
 await test('metadata: AI tool tag in MP4 is detected', async () => {
@@ -131,10 +147,25 @@ await test('metadata: camera JPEG EXIF parsed', async () => {
 /* ------------------------------ E2E tests ------------------------------ */
 console.log('\nBrowser end-to-end tests');
 const { chromium, devices } = require('playwright');
-const PORT = 8765;
-const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)], { stdio: 'ignore' });
-await new Promise(r => setTimeout(r, 600));
+const PORT = 8765, PORT_DL = 8766, PORT_FIX = 8767;
+// App server WITHOUT link downloader (like GitHub Pages)
+const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)], { stdio: 'ignore', env: { ...process.env, YTDLP_PATH: '/nonexistent/yt-dlp' } });
+// App server WITH link downloader (like the Docker / Render deployment)
+let hasYtdlp = true;
+try { execFileSync('yt-dlp', ['--version']); } catch { hasYtdlp = false; }
+const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100' } });
+// A plain file host standing in for a social-media site
+const http = await import('node:http');
+const fixSrv = http.createServer((req, res) => {
+  const f = path.join(FIX, path.basename(decodeURIComponent(req.url.split('?')[0])));
+  if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+  res.writeHead(200, { 'content-type': f.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream', 'content-length': fs.statSync(f).size });
+  fs.createReadStream(f).pipe(res);
+}).listen(PORT_FIX);
+await new Promise(r => setTimeout(r, 900));
 const URL0 = `http://localhost:${PORT}/`;
+const URL_DL = `http://localhost:${PORT_DL}/`;
+const FIX_URL = `http://127.0.0.1:${PORT_FIX}/ai_like.mp4`;
 const browser = await chromium.launch();
 
 const MEDIA_FAKE = {
@@ -362,6 +393,117 @@ await test('service worker registers and app works offline', async () => {
   await ctx.close();
 });
 
+await test('downloader API: health, download, file, errors, SSRF guard', async () => {
+  if (!hasYtdlp) throw new Error('yt-dlp not installed (pip install yt-dlp)');
+  const h = await (await fetch(URL_DL + 'api/health')).json();
+  assert.ok(h.ok && h.ytdlp);
+  const r = await fetch(URL_DL + 'api/fetch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: FIX_URL }) });
+  const j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.equal(j.kind, 'video');
+  assert.equal(r.headers.get('access-control-allow-origin'), '*');
+  const f = await fetch(URL_DL + j.fileUrl);
+  assert.equal((await f.arrayBuffer()).byteLength, fs.statSync(path.join(FIX, 'ai_like.mp4')).size);
+  const bad = await (await fetch(URL_DL + 'api/fetch', { method: 'POST', body: JSON.stringify({ url: `http://127.0.0.1:${PORT_FIX}/missing.mp4` }) })).json();
+  assert.equal(bad.error, 'NOT_FOUND');
+  const bad2 = await (await fetch(URL_DL + 'api/fetch', { method: 'POST', body: JSON.stringify({ url: 'file:///etc/passwd' }) })).json();
+  assert.equal(bad2.error, 'INVALID_URL');
+  // SSRF guard (on a server without ALLOW_PRIVATE)
+  const priv = await (await fetch(URL0 + 'api/fetch', { method: 'POST', body: JSON.stringify({ url: 'http://127.0.0.1/' }) })).json();
+  assert.ok(['YTDLP_MISSING', 'PRIVATE_URL'].includes(priv.error));
+  const noYt = await (await fetch(URL0 + 'api/health')).json();
+  assert.equal(noYt.ytdlp, null);
+});
+
+await test('link: paste URL → server downloads → full analysis with source post', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude', 'gemini'] }) });
+  await mockProviders(page);
+  await page.goto(URL_DL);
+  await page.waitForFunction(() => document.querySelector('#fetcherStatus .dot.ok'));
+  await page.fill('#urlInput', `看這個 ${FIX_URL}`);
+  await page.press('#urlInput', 'Enter');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 90000 });
+  assert.match(await page.textContent('.verdict-label'), /AI 生成/);
+  assert.ok(await page.locator('.source-card').count() === 1, 'source card');
+  assert.ok(await page.locator('#previewMedia video').count() === 1, 'downloaded video previewed');
+  assert.ok(await page.locator('.finding.ai').count() >= 1, 'metadata of downloaded file analyzed');
+  assert.ok(capture.gemini.body.contents[0].parts.some(p => p.inlineData?.mimeType === 'video/mp4'));
+  const userText = capture.claude.body.messages[0].content.at(-1).text;
+  assert.match(userText, /social-media \/ web post/);
+  await page.screenshot({ path: path.join(OUT, 'desktop-link-report.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('link: ?url= launch (iOS Shortcut / bookmarklet) auto-starts analysis', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude'] }), mobile: true });
+  await mockProviders(page);
+  await page.goto(URL_DL + '?url=' + encodeURIComponent(FIX_URL));
+  await page.waitForSelector('#report:not([hidden]) .source-card', { timeout: 90000 });
+  assert.equal(new URL(page.url()).search, '');
+  await page.screenshot({ path: path.join(OUT, 'mobile-link-report.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('link: YouTube without downloader → Gemini watches URL, Claude sees thumbnail', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude', 'gemini'] }) });
+  await mockProviders(page);
+  await page.route('https://i.ytimg.com/**', r => r.fulfill({ path: path.join(FIX, 'camera_photo.jpg'), contentType: 'image/jpeg' }));
+  await page.goto(URL0);
+  await page.fill('#urlInput', 'https://youtube.com/shorts/abcDEF12345?si=xyz');
+  await page.press('#urlInput', 'Enter');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+  const parts = capture.gemini.body.contents[0].parts;
+  assert.ok(parts.some(p => p.fileData?.fileUri === 'https://www.youtube.com/watch?v=abcDEF12345'), 'gemini got youtube url');
+  assert.equal(capture.claude.body.messages[0].content.filter(x => x.type === 'image').length, 1);
+  assert.match(capture.claude.body.messages[0].content.at(-1).text, /Only the cover thumbnail/);
+  assert.equal(await page.locator('.notice').count(), 1);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('link: TikTok without downloader → online fact-check fallback with notice', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude'] }) });
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.fill('#urlInput', 'https://vm.tiktok.com/ZMabc123/');
+  await page.press('#urlInput', 'Enter');
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+  assert.equal(await page.locator('.notice').count(), 1);
+  assert.equal(await page.locator('.source-card').count(), 1);
+  const tools = capture.claude.body.tools.map(x => x.type);
+  assert.ok(tools.includes('web_search_20260209') && tools.includes('web_fetch_20260209'), tools.join());
+  await page.screenshot({ path: path.join(OUT, 'desktop-link-fallback.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('share target: Android "Share → TruthLens" with a link auto-analyzes', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 900 }, locale: 'zh-TW' });
+  const page = await ctx.newPage();
+  const s = allSettings({ selected: ['claude'] });
+  await page.addInitScript((st) => {
+    const keys = {}; for (const [id, p] of Object.entries(st.providers)) keys[id] = p.key || '';
+    localStorage.setItem('truthlens.settings.v1', JSON.stringify(st));
+    localStorage.setItem('truthlens.keys.v1', JSON.stringify(keys));
+  }, s);
+  await ctx.route('https://api.anthropic.com/**', route => route.fulfill({ json: { model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(MEDIA_FAKE) }] } }));
+  await page.goto(URL_DL);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  // Simulate what Android Chrome does when the user shares a link to the installed app.
+  await page.evaluate((u) => {
+    const f = document.createElement('form');
+    f.method = 'POST'; f.action = 'share-target'; f.enctype = 'multipart/form-data';
+    for (const [k, v] of [['title', 'TikTok'], ['text', '這也太誇張 ' + u]]) { const i = document.createElement('input'); i.name = k; i.value = v; f.appendChild(i); }
+    document.body.appendChild(f); f.submit();
+  }, FIX_URL);
+  await page.waitForSelector('#report:not([hidden]) .source-card', { timeout: 90000 });
+  assert.match(await page.inputValue('#mediaContext'), /這也太誇張/);
+  await ctx.close();
+});
+
 if (process.env.TRUTHLENS_LIVE && process.env.ANTHROPIC_API_KEY) {
   await test('LIVE: real Claude call on ai_like.mp4', async () => {
     const { ctx, page } = await newPage({ settings: allSettings({ selected: ['claude'], providers: { ...allSettings().providers, claude: { enabled: true, key: process.env.ANTHROPIC_API_KEY, model: 'claude-opus-5-5' } } }) });
@@ -375,6 +517,6 @@ if (process.env.TRUTHLENS_LIVE && process.env.ANTHROPIC_API_KEY) {
 }
 
 await browser.close();
-srv.kill();
+srv.kill(); srvDl.kill(); fixSrv.close();
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

@@ -1,6 +1,6 @@
 # TruthLens 真偽鑑定
 
-把可疑的**影片、圖片或新聞訊息**丟進去，TruthLens 會用**你自己的 AI 模型**（Claude、Gemini、ChatGPT，或任何 OpenAI 相容服務）幫你判斷它是不是 AI 生成或造假，並列出：
+**貼上社群影片連結**（TikTok、YouTube、Instagram、Facebook、X、Threads、抖音、小紅書、B 站…）、在社群 App 按「分享」直接傳給 TruthLens，或把可疑的**影片、圖片或新聞訊息**丟進去，TruthLens 會用**你自己的 AI 模型**（Claude、Gemini、ChatGPT，或任何 OpenAI 相容服務）幫你判斷它是不是 AI 生成或造假，並列出：
 
 - **結論**：AI 生成／很可能 AI／無法確定／很可能真實／真實，以及 AI 機率 %
 - **判斷為假的證據**：在第幾格、幾秒、畫面哪個位置（直接在影格上框出來），哪裡不對勁、為什麼
@@ -10,6 +10,51 @@
 - 新聞／訊息模式：逐條查證每個說法、可疑話術、可信來源（可讓模型聯網查證）
 
 可在**手機、平板、電腦**的瀏覽器使用，也能「安裝」成 App（PWA），在手機上從相簿或其他 App 直接「分享」影片到 TruthLens。
+
+## 🔗 分析社群影片連結
+
+| 情況 | 會怎麼分析 |
+|---|---|
+| 已設定「連結下載服務」 | 自動下載影片 → 完整鑑定（逐格畫面＋聲音＋檔案資訊＋貼文文字/標籤/帳號/發布日期） |
+| YouTube 連結、有設定 Gemini | Gemini 直接觀看整部 YouTube 影片（含聲音），不需要下載服務 |
+| 其他平台、沒有下載服務 | 改為讓 AI 上網查證這則貼文（是否已被闢謠、原始出處），報告會清楚標示「沒有逐格分析畫面」 |
+
+### 連結下載服務
+
+TikTok、IG、FB、X 等平台不允許網頁直接下載影片，所以需要一個小型下載服務（使用開源工具 [yt-dlp](https://github.com/yt-dlp/yt-dlp)）。它也同時提供完整的 TruthLens 網頁。選一種方式架設：
+
+**方式 1：Render 一鍵部署（免費，約 3 分鐘）**
+
+1. 點這個連結：**https://render.com/deploy?repo=https://github.com/csic018648/AI-analysis-system**
+2. 用 GitHub 帳號登入 Render → 按 **Deploy Blueprint / Apply**，等它建置完成（約 3–5 分鐘）。
+3. 複製 Render 給你的網址，例如 `https://truthlens-xxxx.onrender.com`。
+4. 打開 TruthLens → ⚙️ 設定 →「連結下載服務」貼上網址 → 按「測試連線」看到 ✓ 即完成。
+   （也可以直接用 Render 這個網址當作 TruthLens 本體，它會自動使用下載服務，不用設定。）
+
+> 免費方案閒置 15 分鐘會休眠，第一次使用要等 30–60 秒喚醒（App 會顯示「正在喚醒下載服務」）。
+
+**方式 2：在自己電腦上跑（成功率最高）**
+
+家用網路比雲端主機更不容易被社群平台擋下：
+
+```bash
+pip install -U yt-dlp      # 另需安裝 ffmpeg
+node server.js
+```
+
+手機連同一個 Wi-Fi，打開畫面上顯示的 `http://192.168.x.x:8080/` 即可。
+
+**各平台說明**：TikTok、YouTube、X、Facebook 公開影片、Bilibili、Reddit 通常可以直接下載；Instagram、Facebook 部分影片、抖音、小紅書常會要求登入，可在下載服務設定 `YTDLP_COOKIES`（cookies.txt 路徑）提高成功率。下載失敗時會自動改用「上網查證」。
+
+**下載服務的環境變數（選用）**：`FETCH_TOKEN`（設定存取密碼，並在 App 設定填入同樣的值）、`RATE_LIMIT`（每個 IP 每小時次數，預設 30）、`MAX_DURATION`（影片最長秒數，預設 1200）、`YTDLP_COOKIES`、`YTDLP_PROXY`。
+
+## 📲 從社群 App 一鍵分享 → 自動鑑定
+
+- **Android**：用 Chrome 打開 TruthLens →「安裝應用程式」。之後在 TikTok / YouTube / IG / FB 按「分享」→ 選 **TruthLens**，會自動開啟並立即開始分析，完成後直接顯示報告。
+- **iPhone**：iOS 不允許網頁 App 出現在分享選單，可用內建「捷徑」App 設定一次（App 內「📲 如何從 TikTok / IG / FB 直接分享到這裡？」有逐步教學與可複製的網址）。之後按「分享」→「TruthLens 鑑定」就會自動分析。
+- **電腦**：App 內提供一個書籤小工具，在任何影片頁面點一下就會送去分析。
+- **任何裝置**：複製連結 → 打開 TruthLens → 按「📋 貼上」→「開始鑑定」。
+- 進階：任何網址只要開啟 `https://<TruthLens 網址>/?url=<影片網址>` 就會自動開始分析。
 
 ## 為什麼這樣設計
 
@@ -34,7 +79,7 @@
 ### 方法 B：在自己電腦上跑
 
 ```bash
-node server.js          # 需要 Node.js 18+，不用安裝任何套件
+node server.js          # 需要 Node.js 18+，不用安裝任何套件（若有安裝 yt-dlp 會自動啟用連結下載）
 ```
 
 畫面會顯示 `http://localhost:8080/`（電腦）和 `http://192.168.x.x:8080/`（同一個 Wi-Fi 的手機）。
@@ -86,10 +131,12 @@ js/metadata.js                MP4/MOV/JPEG/PNG/WebP 中繼資料解析（C2PA、
 js/media.js                   影格擷取（含 iOS Safari 相容處理）
 js/forensics.js               雜訊估計、影格閃爍、ELA 與雜訊殘差圖
 js/report.js                  報告呈現與匯出
+js/link.js                    社群連結辨識、下載服務、YouTube 處理
 js/store.js                   設定（localStorage）與歷史紀錄（IndexedDB）
 js/i18n.js                    繁中 / 简中 / English
 sw.js, manifest.webmanifest   離線快取、可安裝 App、手機「分享到 TruthLens」
-server.js                     零依賴本機伺服器
+server.js                     零依賴伺服器：網頁＋連結下載 API（yt-dlp）
+Dockerfile, render.yaml       一鍵部署下載服務
 tests/                        單元測試 + Playwright 端對端測試（模擬 AI API 回應）
 ```
 
@@ -99,7 +146,7 @@ tests/                        單元測試 + Playwright 端對端測試（模擬
 npm test      # 第一次會用 ffmpeg + Python(Pillow, numpy) 產生測試影片/圖片
 ```
 
-測試涵蓋：中繼資料解析（AI 標記影片、手機影片、Stable Diffusion PNG、相機 JPEG）、三個模型並行且其中一個失敗、手機版（iPhone 13 模擬）、僅本地鑑識、WebM、新聞查證＋聯網、設定與測試連線、語言切換、離線。AI API 在測試中是模擬的；若要實際呼叫 Claude：`TRUTHLENS_LIVE=1 ANTHROPIC_API_KEY=... npm test`。
+測試涵蓋：社群連結（貼上網址→下載→完整分析、`?url=` 自動分析、Android 分享自動分析、YouTube 由 Gemini 直接觀看、無下載服務時改上網查證、下載 API 安全檢查）、中繼資料解析（AI 標記影片、手機影片、Stable Diffusion PNG、相機 JPEG）、三個模型並行且其中一個失敗、手機版（iPhone 13 模擬）、僅本地鑑識、WebM、新聞查證＋聯網、設定與測試連線、語言切換、離線。AI API 在測試中是模擬的；若要實際呼叫 Claude：`TRUTHLENS_LIVE=1 ANTHROPIC_API_KEY=... npm test`。
 
 ## 隱私
 

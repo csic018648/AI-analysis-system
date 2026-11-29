@@ -1,10 +1,10 @@
 // TruthLens service worker: offline app shell + Web Share Target.
-const VERSION = 'truthlens-v1.0.0';
+const VERSION = 'truthlens-v1.1.0';
 const SHARE_CACHE = 'truthlens-share';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
   './js/app.js', './js/i18n.js', './js/providers.js', './js/metadata.js', './js/media.js',
-  './js/forensics.js', './js/prompt.js', './js/report.js', './js/store.js',
+  './js/forensics.js', './js/prompt.js', './js/report.js', './js/store.js', './js/link.js',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 
@@ -39,14 +39,20 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (e.request.method !== 'GET' || url.origin !== location.origin) return; // never touch API calls
-  // Network first (so updates arrive immediately), cache fallback for offline.
-  e.respondWith(
-    fetch(e.request).then((res) => {
+  if (url.pathname.includes('/api/')) return; // link-downloader API (same-origin server mode)
+  // Network first (so updates arrive immediately); fall back to cache when offline or slow.
+  e.respondWith((async () => {
+    const cached = () => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html'));
+    const net = fetch(e.request).then((res) => {
       if (res.ok && res.type === 'basic') {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(e.request, copy));
       }
       return res;
-    }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))),
-  );
+    });
+    const timeout = new Promise(r => setTimeout(r, 3500, null));
+    const res = await Promise.race([net.catch(() => null), timeout]);
+    if (res) return res;
+    return (await cached()) || net;
+  })());
 });

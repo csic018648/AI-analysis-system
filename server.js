@@ -1,24 +1,261 @@
 #!/usr/bin/env node
-// Zero-dependency static server for TruthLens.
-// Usage: node server.js [port]   → open the printed URL on your computer or phone (same Wi-Fi).
+// TruthLens server: serves the web app AND an optional "link downloader" API
+// that turns social-media links (TikTok, Instagram, Facebook, X, Threads,
+// YouTube, Douyin, Bilibili …) into video files using yt-dlp.
+// Zero npm dependencies. Requires `yt-dlp` (and `ffmpeg`) on PATH for the API.
+//
+//   node server.js [port]
+//
+// Environment variables (all optional):
+//   PORT              port to listen on (default 8080)
+//   FETCH_TOKEN       if set, API callers must send header  x-truthlens-token: <value>
+//   ALLOWED_ORIGINS   comma-separated CORS origins for the API (default *)
+//   RATE_LIMIT        max link downloads per IP per hour (default 30)
+//   MAX_DURATION      max video length in seconds (default 1200)
+//   YTDLP_PATH        yt-dlp executable (default "yt-dlp")
+//   YTDLP_COOKIES     path to a cookies.txt (helps with Instagram/Facebook logins)
+//   YTDLP_PROXY       proxy URL passed to yt-dlp
+//   YTDLP_JS_RUNTIME  JS runtime for yt-dlp's YouTube support, e.g. "node"
+//   ALLOW_PRIVATE     "1" to allow links to private/LAN addresses (testing only)
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const dns = require('dns').promises;
+const net = require('net');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const ROOT = __dirname;
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
+const TOKEN = process.env.FETCH_TOKEN || '';
+const ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean);
+const RATE = Number(process.env.RATE_LIMIT || 30);
+const MAX_DURATION = Number(process.env.MAX_DURATION || 1200);
+const YTDLP = process.env.YTDLP_PATH || 'yt-dlp';
+const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE === '1';
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'truthlens-'));
+const FILE_TTL = 15 * 60 * 1000;
+const MAX_ACTIVE = 2;
+
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.md': 'text/markdown; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.m4v': 'video/mp4',
+  '.md': 'text/markdown; charset=utf-8',
 };
 const PUBLIC = new Set(['index.html', 'manifest.webmanifest', 'sw.js']);
 const PUBLIC_DIRS = ['css/', 'js/', 'icons/'];
 
-const server = http.createServer((req, res) => {
-  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-  if (p === '' ) p = 'index.html';
+/* ------------------------------ yt-dlp helpers ------------------------------ */
+
+let ytdlpVersion = null;
+function checkYtdlp() {
+  return new Promise((resolve) => {
+    try {
+      const p = spawn(YTDLP, ['--version']);
+      let out = '';
+      p.stdout.on('data', d => { out += d; });
+      p.on('error', () => resolve(null));
+      p.on('close', (code) => resolve(code === 0 ? out.trim() : null));
+    } catch { resolve(null); }
+  });
+}
+
+function run(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { cwd: TMP });
+    let out = '', err = '';
+    p.stdout.on('data', d => { out += d; if (out.length > 1e6) out = out.slice(-1e6); });
+    p.stderr.on('data', d => { err += d; if (err.length > 1e5) err = err.slice(-1e5); });
+    const to = setTimeout(() => { p.kill('SIGKILL'); err += '\nTIMEOUT'; }, timeoutMs);
+    p.on('error', (e) => { clearTimeout(to); resolve({ code: -1, out, err: String(e) }); });
+    p.on('close', (code) => { clearTimeout(to); resolve({ code, out, err }); });
+  });
+}
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const l = ip.toLowerCase();
+  return l === '::1' || l === '::' || l.startsWith('fc') || l.startsWith('fd') || l.startsWith('fe80') || l.startsWith('::ffff:127.') || l.startsWith('::ffff:10.') || l.startsWith('::ffff:192.168.');
+}
+
+async function assertPublicUrl(u) {
+  let url;
+  try { url = new URL(u); } catch { throw httpError(400, 'INVALID_URL'); }
+  if (!/^https?:$/.test(url.protocol)) throw httpError(400, 'INVALID_URL');
+  if (ALLOW_PRIVATE) return url;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (/^(localhost|.*\.local|.*\.internal|metadata\.google\.internal)$/i.test(host)) throw httpError(400, 'PRIVATE_URL');
+  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) throw httpError(400, 'DNS_FAILED');
+  if (addrs.some(a => isPrivateIp(a.address))) throw httpError(400, 'PRIVATE_URL');
+  return url;
+}
+
+function httpError(status, code, detail) { const e = new Error(code); e.status = status; e.code = code; e.detail = detail; return e; }
+
+const files = new Map(); // id -> { path, mime, size, dir }
+let active = 0;
+const hits = new Map(); // ip -> [timestamps]
+
+function rateOk(ip) {
+  const now = Date.now();
+  const arr = (hits.get(ip) || []).filter(t => now - t < 3600e3);
+  if (arr.length >= RATE) { hits.set(ip, arr); return false; }
+  arr.push(now); hits.set(ip, arr);
+  return true;
+}
+
+function classifyYtdlpError(err) {
+  const e = err || '';
+  if (/TIMEOUT/.test(e)) return 'TIMEOUT';
+  if (/Unsupported URL/i.test(e)) return 'UNSUPPORTED';
+  if (/login|log in|sign in|cookies|authentication|rate-limit|confirm you.?re not a bot|private/i.test(e)) return 'LOGIN_REQUIRED';
+  if (/does not pass filter|duration/i.test(e)) return 'TOO_LONG';
+  if (/File is larger than max-filesize|max-filesize/i.test(e)) return 'TOO_LARGE';
+  if (/No video formats|no video|There's no video/i.test(e)) return 'NO_VIDEO';
+  if (/HTTP Error 404|not found|unavailable|removed|deleted/i.test(e)) return 'NOT_FOUND';
+  if (/geo|not available in your country/i.test(e)) return 'GEO_BLOCKED';
+  return 'DOWNLOAD_FAILED';
+}
+
+function pickInfo(j) {
+  const s = (v, n = 400) => (v == null ? undefined : String(v).slice(0, n));
+  return {
+    title: s(j.title, 500), description: s(j.description, 3000), uploader: s(j.uploader || j.channel || j.creator),
+    uploader_id: s(j.uploader_id), uploader_url: s(j.uploader_url || j.channel_url), channel_follower_count: j.channel_follower_count,
+    upload_date: s(j.upload_date), timestamp: j.timestamp, duration: j.duration, view_count: j.view_count, like_count: j.like_count,
+    comment_count: j.comment_count, repost_count: j.repost_count, platform: s(j.extractor_key || j.extractor), webpage_url: s(j.webpage_url || j.original_url),
+    tags: Array.isArray(j.tags) ? j.tags.slice(0, 30).map(t => String(t).slice(0, 60)) : undefined,
+    width: j.width, height: j.height, fps: j.fps, vcodec: s(j.vcodec), acodec: s(j.acodec),
+    ...(/^generic$/i.test(j.extractor_key || j.extractor || '') ? { upload_date: undefined, timestamp: undefined } : {}),
+  };
+}
+
+async function downloadLink(rawUrl) {
+  const url = await assertPublicUrl(rawUrl);
+  const id = crypto.randomBytes(9).toString('hex');
+  const dir = path.join(TMP, id);
+  fs.mkdirSync(dir);
+  const common = ['--no-playlist', '--no-warnings', '--no-progress', '--no-mtime', '--restrict-filenames', '--socket-timeout', '20', '--retries', '2'];
+  if (process.env.YTDLP_COOKIES) common.push('--cookies', process.env.YTDLP_COOKIES);
+  if (process.env.YTDLP_PROXY) common.push('--proxy', process.env.YTDLP_PROXY);
+  if (process.env.YTDLP_JS_RUNTIME) common.push('--js-runtimes', process.env.YTDLP_JS_RUNTIME); // e.g. "node" (needed for YouTube)
+  const args = [...common,
+    '-f', 'bv*[height<=720]+ba/b[height<=720]/bv*+ba/b',
+    '-S', 'vcodec:h264,res:720,acodec:m4a,ext:mp4:m4a',
+    '--merge-output-format', 'mp4',
+    '--max-filesize', '250M',
+    '--match-filter', `!is_live & duration <? ${MAX_DURATION}`,
+    '--write-info-json',
+    '-o', path.join(dir, 'media.%(ext)s'),
+    url.href];
+  let r = await run(YTDLP, args, 240e3);
+  let kind = 'video';
+  let mediaFile = fs.readdirSync(dir).find(f => /^media\.(mp4|webm|mkv|mov|m4v)$/.test(f));
+  if (!mediaFile) {
+    const code = classifyYtdlpError(r.err);
+    if (code === 'NO_VIDEO') {
+      // Image-only post: fall back to the post's image (thumbnail).
+      r = await run(YTDLP, [...common, '--skip-download', '--write-info-json', '--write-thumbnail', '--convert-thumbnails', 'jpg', '-o', path.join(dir, 'media.%(ext)s'), url.href], 90e3);
+      mediaFile = fs.readdirSync(dir).find(f => /^media\.(jpg|jpeg|png|webp)$/.test(f));
+      kind = 'image';
+    }
+    if (!mediaFile) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw httpError(422, code, (r.err || '').split('\n').filter(l => /ERROR/.test(l)).slice(-2).join(' ').slice(0, 400));
+    }
+  }
+  let info = {};
+  const infoFile = fs.readdirSync(dir).find(f => f.endsWith('.info.json'));
+  if (infoFile) { try { info = pickInfo(JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'))); } catch { /* ignore */ } }
+  const p = path.join(dir, mediaFile);
+  const size = fs.statSync(p).size;
+  const mime = TYPES[path.extname(p).toLowerCase()] || 'application/octet-stream';
+  files.set(id, { path: p, mime, size, dir, name: (info.platform || 'video') + '-' + id.slice(0, 6) + path.extname(p) });
+  setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
+  return { id, kind, mime, size, name: files.get(id).name, fileUrl: `api/file/${id}`, info };
+}
+
+/* ------------------------------ HTTP ------------------------------ */
+
+function cors(req, res) {
+  const origin = req.headers.origin;
+  const allow = ORIGINS.includes('*') ? '*' : (origin && ORIGINS.includes(origin) ? origin : ORIGINS[0]);
+  res.setHeader('Access-Control-Allow-Origin', allow);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, x-truthlens-token');
+  res.setHeader('Access-Control-Expose-Headers', 'content-length, content-type');
+  res.setHeader('Access-Control-Max-Age', '86400');
+}
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(body);
+}
+
+function readBody(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > limit) { reject(httpError(413, 'BODY_TOO_LARGE')); req.destroy(); } });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+function tokenOk(req) {
+  if (!TOKEN) return true;
+  const got = Buffer.from(String(req.headers['x-truthlens-token'] || ''));
+  const want = Buffer.from(TOKEN);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
+async function handleApi(req, res, p) {
+  cors(req, res);
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  if (p === 'api/health') {
+    return sendJson(res, 200, { ok: true, service: 'truthlens-fetcher', ytdlp: ytdlpVersion, tokenRequired: !!TOKEN });
+  }
+  if (p === 'api/fetch' && req.method === 'POST') {
+    if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });
+    if (!ytdlpVersion) return sendJson(res, 503, { error: 'YTDLP_MISSING' });
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    if (!rateOk(ip)) return sendJson(res, 429, { error: 'RATE_LIMIT' });
+    if (active >= MAX_ACTIVE) return sendJson(res, 429, { error: 'BUSY' });
+    active++;
+    try {
+      const body = JSON.parse(await readBody(req) || '{}');
+      const out = await downloadLink(String(body.url || ''));
+      return sendJson(res, 200, out);
+    } catch (e) {
+      return sendJson(res, e.status || 500, { error: e.code || 'SERVER_ERROR', detail: e.detail || (e.status ? undefined : String(e.message)) });
+    } finally { active--; }
+  }
+  const m = p.match(/^api\/file\/([a-f0-9]{18})$/);
+  if (m && req.method === 'GET') {
+    if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });
+    const f = files.get(m[1]);
+    if (!f || !fs.existsSync(f.path)) return sendJson(res, 404, { error: 'EXPIRED' });
+    res.writeHead(200, { 'content-type': f.mime, 'content-length': f.size, 'cache-control': 'no-store', 'content-disposition': `inline; filename="${f.name}"` });
+    return fs.createReadStream(f.path).pipe(res);
+  }
+  return sendJson(res, 404, { error: 'NOT_FOUND' });
+}
+
+const server = http.createServer(async (req, res) => {
+  let p;
+  try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, ''); } catch { res.writeHead(400); return res.end(); }
+  if (p.startsWith('api/')) {
+    try { return await handleApi(req, res, p); } catch (e) { return sendJson(res, 500, { error: 'SERVER_ERROR' }); }
+  }
+  if (p === '') p = 'index.html';
   if (req.method === 'POST' && p === 'share-target') { res.writeHead(303, { Location: './' }); return res.end(); }
   const allowed = PUBLIC.has(p) || PUBLIC_DIRS.some(d => p.startsWith(d));
   const file = path.normalize(path.join(ROOT, p));
@@ -34,11 +271,20 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  TruthLens is running:\n`);
-  console.log(`  ➜ This computer:  http://localhost:${PORT}/`);
-  for (const ifs of Object.values(os.networkInterfaces())) {
-    for (const i of ifs || []) if (i.family === 'IPv4' && !i.internal) console.log(`  ➜ Phone / LAN:    http://${i.address}:${PORT}/`);
-  }
-  console.log(`\n  (Install as an app & phone "Share to TruthLens" need HTTPS — use the GitHub Pages URL for that.)\n`);
+checkYtdlp().then((v) => {
+  ytdlpVersion = v;
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n  TruthLens is running:\n`);
+    console.log(`  ➜ This computer:  http://localhost:${PORT}/`);
+    for (const ifs of Object.values(os.networkInterfaces())) {
+      for (const i of ifs || []) if (i.family === 'IPv4' && !i.internal) console.log(`  ➜ Phone / LAN:    http://${i.address}:${PORT}/`);
+    }
+    console.log(v ? `\n  🔗 Link downloader: ON (yt-dlp ${v})` : `\n  🔗 Link downloader: OFF — install yt-dlp to analyze social-media links (pip install yt-dlp)`);
+    if (TOKEN) console.log('  🔒 API token required');
+    console.log('');
+  });
 });
+
+process.on('exit', () => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ } });
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));
