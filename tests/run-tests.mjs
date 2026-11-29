@@ -167,6 +167,7 @@ const gemSrv = http0.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url.startsWith('/v1beta/models')) {
     return res.end(JSON.stringify({ models: ['gemini-2.5-flash', 'gemini-3-flash', 'gemini-3-pro', 'gemini-3-flash-lite'].map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) }));
   }
+  if (gemCapture.failPrimary && req.url.includes('/gemini-3-flash:')) { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
   gemCapture.url = req.url; gemCapture.key = req.headers['x-goog-api-key']; gemCapture.body = JSON.parse(body || '{}');
   res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'ai_generated', ai_probability: 93, confidence: 'high', manipulation_type: 'fully_generated', suspected_generator: 'Sora', summary: 'built-in mock', fake_evidence: [{ title: '手指融合', detail: 'x', category: 'anatomy', frame_index: 2, timestamp: '', box: [0.1, 0.1, 0.2, 0.2], strength: 'strong' }], real_evidence: [], limitations: [], verification_tips: [] }) }] }, finishReason: 'STOP' }] }));
 }).listen(PORT_GEM);
@@ -472,6 +473,16 @@ await test('BUILT-IN AI: user without any key gets real AI analysis of a shared 
   await page.screenshot({ path: path.join(OUT, 'mobile-builtin-ai.png'), fullPage: true });
   assert.deepEqual(errors, []);
   await ctx.close();
+});
+
+await test('BUILT-IN AI: overloaded model falls back to another Flash model', async () => {
+  gemCapture.failPrimary = true;
+  try {
+    const r = await fetch(URL_DL + 'api/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } }) });
+    const j = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(j));
+    assert.equal(j._truthlens.model, 'gemini-2.5-flash');
+  } finally { gemCapture.failPrimary = false; }
 });
 
 await test('NO AI at all: report says it cannot judge instead of a fake 50%', async () => {

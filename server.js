@@ -46,6 +46,7 @@ const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 const AI_RATE = Number(process.env.AI_RATE_LIMIT || 20);
 let geminiModel = process.env.GEMINI_MODEL || '';
+let geminiCandidates = []; // fallbacks when the preferred model is overloaded
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -318,7 +319,9 @@ async function pickGeminiModel() {
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
     const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
     const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const lite = names.filter(n => /^gemini-\d+(\.\d+)?-flash-lite$/.test(n)).sort((a, b) => ver(b) - ver(a));
     geminiModel = flash[0] || flashAny[0] || geminiModel;
+    geminiCandidates = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...flashAny, ...lite.slice(0, 1)])].filter(n => n !== geminiModel).slice(0, 4);
   } catch { /* keep default */ }
 }
 
@@ -374,16 +377,28 @@ async function builtinGemini(payload) {
       } catch { /* frames only */ }
     }
   }
-  const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: JSON.stringify(clean), signal: AbortSignal.timeout(280e3),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const code = r.status === 429 ? 'AI_QUOTA' : r.status === 400 ? 'BAD_REQUEST' : r.status === 401 || r.status === 403 ? 'AI_KEY_INVALID' : 'AI_ERROR';
-    throw httpError(r.status === 429 ? 429 : 502, code, j?.error?.message?.slice(0, 300));
+  // Try the preferred model, then fall back to other Flash models when Google is overloaded / out of quota.
+  const models = [geminiModel, ...geminiCandidates.filter(m => m !== geminiModel)];
+  const payloadJson = JSON.stringify(clean);
+  let last;
+  for (let i = 0; i < models.length && i < 4; i++) {
+    const model = models[i];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(280e3),
+      }).catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: String(e.message) } }) }));
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { j._truthlens = { model, nativeVideo }; return j; }
+      last = { status: r.status, msg: j?.error?.message };
+      if (r.status === 400 || r.status === 401 || r.status === 403) break; // not transient
+      if (attempt === 0 && (r.status === 503 || r.status === 500 || r.status === 599)) await new Promise(res => setTimeout(res, 2000));
+      else break;
+    }
+    if (last && (last.status === 401 || last.status === 403)) break;
+    if (last && last.status === 400 && !/model|not found|not supported/i.test(last.msg || '')) break;
   }
-  j._truthlens = { model: geminiModel, nativeVideo };
-  return j;
+  const code = last.status === 429 ? 'AI_QUOTA' : last.status === 400 ? 'BAD_REQUEST' : last.status === 401 || last.status === 403 ? 'AI_KEY_INVALID' : 'AI_BUSY';
+  throw httpError(last.status === 429 ? 429 : 502, code, (last.msg || '').slice(0, 300));
 }
 
 function readBody(req, limit = 64 * 1024) {

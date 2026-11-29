@@ -75,7 +75,7 @@ async function readError(res) {
     const txt = await res.text();
     try {
       const j = JSON.parse(txt);
-      msg = j?.error?.message || j?.message || j?.error?.status || (typeof j?.error === 'string' ? j.error : '') || txt.slice(0, 400);
+      msg = j?.error?.message || j?.message || j?.error?.status || (typeof j?.error === 'string' ? [j.error, j.detail].filter(Boolean).join(': ') : '') || txt.slice(0, 400);
     } catch { msg = txt.slice(0, 400) || msg; }
   } catch { /* ignore */ }
   const code = res.status === 401 || res.status === 403 ? 'AUTH'
