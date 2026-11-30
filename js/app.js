@@ -746,10 +746,17 @@ async function runMediaFile(ids) {
   const system = mediaSystemPrompt(getLang());
   const user = mediaUserPrompt({ ...base, nativeVideo: false });
   const userNative = mediaUserPrompt({ ...base, nativeVideo: true });
+  // The built-in AI already watches the whole video: send only a few stills to save the shared quota.
+  const pickIdx = images.length > 4 ? [0, 1, 2, 3].map(k => Math.round(k * (images.length - 1) / 3)) : images.map((_, k) => k);
+  const fewImages = pickIdx.map(k => images[k]);
+  const userNativeFew = mediaUserPrompt({ ...base, frames: pickIdx.map(k => frames[k]), nativeVideo: true });
 
   const results = await runProviders(ids, (id) => {
     const supportsSearch = PROVIDERS[id].search && settings.search;
     if (!images.length && !(isNative(id) && nativeGemini)) throw Object.assign(new Error('no frames'), { code: 'DECODE' });
+    if (id === 'builtin' && nativeGemini && kind === 'video') {
+      return { system, user, userNative: userNativeFew, schema: MEDIA_SCHEMA, images: fewImages, videoFile: file, search: supportsSearch };
+    }
     return {
       system, user, userNative, schema: MEDIA_SCHEMA, images,
       videoFile: isNative(id) && nativeGemini ? file : null,

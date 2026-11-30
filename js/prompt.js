@@ -122,7 +122,7 @@ export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFind
     lines.push(JSON.stringify(p));
   }
   if (frames?.length && !thumbnailOnly) {
-    if (kind === 'video') lines.push(`${frames.length} still frames were sampled evenly from the video; each is preceded by its label "Frame N @ time". Use these frame numbers in frame_index.`);
+    if (kind === 'video') lines.push(`${frames.length} still frames from the video are attached; each is preceded by its label "Frame N @ time". Use these frame numbers in frame_index.`);
     else lines.push('The image is attached (Frame 1 = full image; Frame 2, if present, = a native-resolution center crop for fine detail).');
   }
   lines.push('\nLocally extracted technical facts:');

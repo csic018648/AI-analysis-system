@@ -469,7 +469,8 @@ await test('BUILT-IN AI: user without any key gets real AI analysis of a shared 
   assert.match(gemCapture.url, /gemini-3-flash:generateContent/);
   const parts = gemCapture.body.contents[0].parts;
   assert.ok(parts[0].inlineData?.mimeType === 'video/mp4', 'server attached the downloaded video');
-  assert.ok(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length >= 6, 'frames sent too');
+  assert.equal(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length, 4, 'only 4 stills alongside the full video (saves quota)');
+  assert.equal(gemCapture.body.generationConfig.mediaResolution, 'MEDIA_RESOLUTION_LOW');
   assert.ok(await page.locator('.model-card .pill', { hasText: /完整影片/ }).count() === 1);
   await page.screenshot({ path: path.join(OUT, 'mobile-builtin-ai.png'), fullPage: true });
   assert.deepEqual(errors, []);

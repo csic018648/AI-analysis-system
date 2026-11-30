@@ -48,6 +48,7 @@ const GEMINI_BASE = (process.env.GEMINI_BASE || 'https://generativelanguage.goog
 const AI_RATE = Number(process.env.AI_RATE_LIMIT || 20);
 let geminiModel = process.env.GEMINI_MODEL || '';
 let geminiCandidates = []; // fallbacks when the preferred model is overloaded
+let lowResUnsupported = false;
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -398,7 +399,9 @@ async function builtinGemini(payload) {
   // Only allow plain content generation (+ Google Search grounding / URL context).
   const allowedTools = new Set(['google_search', 'url_context']);
   if (body.tools && !body.tools.every(tl => Object.keys(tl).every(k => allowedTools.has(k)))) throw httpError(400, 'BAD_REQUEST');
-  const clean = { contents: body.contents, systemInstruction: body.systemInstruction, generationConfig: body.generationConfig, tools: body.tools };
+  const clean = { contents: body.contents, systemInstruction: body.systemInstruction, generationConfig: { ...(body.generationConfig || {}) }, tools: body.tools };
+  // Low media resolution uses ~1/4 of the tokens per video frame / image; enough to spot generation artifacts.
+  if (!lowResUnsupported && !clean.generationConfig.mediaResolution) clean.generationConfig.mediaResolution = 'MEDIA_RESOLUTION_LOW';
   let nativeVideo = false;
   if (payload.fileId && files.has(payload.fileId)) {
     const f = files.get(payload.fileId);
@@ -418,7 +421,7 @@ async function builtinGemini(payload) {
   const okFirst = [geminiModel, ...geminiCandidates].filter(usable)
     .sort((a, b) => (modelHealth[b]?.ok ? 1 : 0) - (modelHealth[a]?.ok ? 1 : 0));
   const models = [...new Set(okFirst)].slice(0, 6);
-  const payloadJson = JSON.stringify(clean);
+  let payloadJson = JSON.stringify(clean);
   const errors = [];
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
@@ -435,6 +438,9 @@ async function builtinGemini(payload) {
         return j;
       }
       const msg = (j?.error?.message || '').slice(0, 200);
+      if (r.status === 400 && /media_?resolution/i.test(msg) && clean.generationConfig.mediaResolution) {
+        lowResUnsupported = true; delete clean.generationConfig.mediaResolution; payloadJson = JSON.stringify(clean); attempt--; continue;
+      }
       errors.push({ model, status: r.status, msg });
       if (r.status === 404) { modelHealth[model] = { ok: false, at: new Date().toISOString(), error: `404 ${msg}` }; break; }
       if (r.status === 400 || r.status === 401 || r.status === 403) break; // not transient
