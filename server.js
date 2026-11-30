@@ -320,17 +320,22 @@ async function pickGeminiModel() {
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
     const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
     const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
-    const lite = names.filter(n => /^gemini-\d+(\.\d+)?-flash-lite$/.test(n)).sort((a, b) => ver(b) - ver(a));
-    const ordered = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...flashAny, ...lite.slice(0, 1), 'gemini-2.5-flash'])].filter(n => names.includes(n) || n === 'gemini-2.5-flash');
+    const lite = names.filter(n => /^gemini-\d+(\.\d+)?-flash-lite(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const pro = names.filter(n => /^gemini-\d+(\.\d+)?-pro(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    // Flash first (fast, generous free quota), then Flash-Lite, then Pro (smaller free quota).
+    const ordered = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...lite.slice(0, 3), ...pro.slice(0, 2), ...flashAny])];
     geminiModel = ordered[0] || geminiModel;
-    geminiCandidates = ordered.slice(1, 5);
+    geminiCandidates = ordered.slice(1, 10);
   } catch { /* keep default */ }
   if (!process.env.GEMINI_MODEL) probeGeminiModels(); // pick one that actually answers (new models are often overloaded)
 }
 
 const modelHealth = {}; // model -> { ok, ms, at, error }
+let probeTimer = null;
 async function probeGeminiModels() {
-  const all = [geminiModel, ...geminiCandidates];
+  clearTimeout(probeTimer);
+  const all = [geminiModel, ...geminiCandidates].filter(m => !(modelHealth[m] && /^404/.test(modelHealth[m].error || '')));
+  let found = false;
   for (const m of all) {
     const t0 = Date.now();
     try {
@@ -345,10 +350,14 @@ async function probeGeminiModels() {
     }
     if (modelHealth[m].ok) {
       if (m !== geminiModel) { geminiCandidates = all.filter(x => x !== m); geminiModel = m; }
+      found = true;
       break;
     }
   }
-  setTimeout(probeGeminiModels, 30 * 60e3).unref(); // re-check every 30 minutes
+  if (!found) geminiCandidates = all.slice(1);
+  // Re-check often while everything is overloaded, otherwise every 30 minutes.
+  probeTimer = setTimeout(probeGeminiModels, (found ? 30 : 3) * 60e3);
+  probeTimer.unref();
 }
 
 const aiHits = new Map();
@@ -404,10 +413,11 @@ async function builtinGemini(payload) {
     }
   }
   // Try the preferred model, then fall back to other Flash models when Google is overloaded / out of quota.
-  const models = [geminiModel, ...geminiCandidates.filter(m => m !== geminiModel)];
+  const healthy = (m) => !modelHealth[m] || modelHealth[m].ok || !/^404/.test(modelHealth[m].error || '');
+  const models = [geminiModel, ...geminiCandidates.filter(m => m !== geminiModel)].filter(healthy);
   const payloadJson = JSON.stringify(clean);
   let last;
-  for (let i = 0; i < models.length && i < 4; i++) {
+  for (let i = 0; i < models.length && i < 7; i++) {
     const model = models[i];
     for (let attempt = 0; attempt < 2; attempt++) {
       const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -449,7 +459,7 @@ async function handleApi(req, res, p) {
   if (p === 'api/health') {
     return sendJson(res, 200, {
       ok: true, service: 'truthlens-fetcher', version: VERSION, ytdlp: ytdlpVersion, tokenRequired: !!TOKEN,
-      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, fallbacks: geminiCandidates, models: modelHealth } : null,
+      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, available: Object.values(modelHealth).some(h => h.ok) || !Object.keys(modelHealth).length, fallbacks: geminiCandidates, models: modelHealth } : null,
     });
   }
   if (p === 'api/ai' && req.method === 'POST') {
