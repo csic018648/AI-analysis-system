@@ -67,7 +67,7 @@ function findingsHtml(findings) {
 
 function modelCards(results, mode, t) {
   return `<div class="model-results">${results.map(r => {
-    if (!r.ok) return `<div class="model-card err"><div class="mh"><span class="mn">${esc(r.providerName)}</span><span class="pill ai">${esc(t('failed'))}</span></div><div class="mm">${esc(r.model || '')}</div><p class="errmsg">${esc(r.errorText)}</p></div>`;
+    if (!r.ok) return `<div class="model-card err"><div class="mh"><span class="mn">${esc(r.providerName)}</span><span class="pill ai">${esc(t('failed'))}</span></div><div class="mm">${esc(r.model || '')}</div><p class="errmsg">${esc(r.errorText)}</p><button class="btn small" data-act="retry">🔄 ${esc(t('retry'))}</button></div>`;
     const v = r.result.verdict;
     const val = mode === 'text' ? r.result.credibility : r.result.ai_probability;
     const cls = verdictClass(mode, v);

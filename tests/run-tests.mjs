@@ -167,6 +167,7 @@ const gemSrv = http0.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url.startsWith('/v1beta/models')) {
     return res.end(JSON.stringify({ models: ['gemini-2.5-flash', 'gemini-3-flash', 'gemini-3-pro', 'gemini-3-flash-lite'].map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) }));
   }
+  if (gemCapture.allBusy && req.method === 'POST') { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
   if (gemCapture.failPrimary && req.url.includes('/gemini-3-flash:')) { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
   gemCapture.url = req.url; gemCapture.key = req.headers['x-goog-api-key']; gemCapture.body = JSON.parse(body || '{}');
   res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'ai_generated', ai_probability: 93, confidence: 'high', manipulation_type: 'fully_generated', suspected_generator: 'Sora', summary: 'built-in mock', fake_evidence: [{ title: '手指融合', detail: 'x', category: 'anatomy', frame_index: 2, timestamp: '', box: [0.1, 0.1, 0.2, 0.2], strength: 'strong' }], real_evidence: [], limitations: [], verification_tips: [] }) }] }, finishReason: 'STOP' }] }));
@@ -483,6 +484,22 @@ await test('BUILT-IN AI: overloaded model falls back to another Flash model', as
     assert.equal(r.status, 200, JSON.stringify(j));
     assert.equal(j._truthlens.model, 'gemini-2.5-flash');
   } finally { gemCapture.failPrimary = false; }
+});
+
+await test('BUILT-IN AI: all models busy → clear message + retry button', async () => {
+  gemCapture.allBusy = true;
+  const { ctx, page } = await newPage();
+  try {
+    await page.goto(URL_DL);
+    await page.waitForSelector('.chip[data-id=builtin]');
+    await page.setInputFiles('#fileInput', path.join(FIX, 'clip.webm'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .model-card.err', { timeout: 120000 });
+    assert.match(await page.textContent('.model-card.err'), /太忙碌/);
+    gemCapture.allBusy = false;
+    await page.click('.model-card.err [data-act=retry]');
+    await page.waitForSelector('#report:not([hidden]) .model-card:not(.err)', { timeout: 120000 });
+  } finally { gemCapture.allBusy = false; await ctx.close(); }
 });
 
 await test('NO AI at all: report says it cannot judge instead of a fake 50%', async () => {

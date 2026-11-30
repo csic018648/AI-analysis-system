@@ -166,6 +166,13 @@ const zhTW = {
   builtinName: "TruthLens AI",
   builtinFree: "內建・免金鑰",
   builtinTitle: "由 TruthLens 伺服器提供的 Gemini AI，不需要自己的 API 金鑰",
+  retry: "重試",
+  err_AI_BUSY: "Google 免費 AI 目前太忙碌，請 1～2 分鐘後按「重試」",
+  err_AI_QUOTA: "內建 AI 今天的免費額度用完了（或請求太頻繁），請稍後再試",
+  err_AI_TIMEOUT: "AI 分析逾時（影片可能太長），請按「重試」",
+  err_AI_NO_MODEL: "目前沒有可用的 Gemini 模型",
+  err_AI_KEY_INVALID: "伺服器的 Gemini 金鑰無效，請到 Render 更新 GEMINI_API_KEY",
+  err_AI_DISABLED: "伺服器尚未設定內建 AI",
 };
 
 const zhCN = {
@@ -334,6 +341,13 @@ const zhCN = {
   builtinName: "TruthLens AI",
   builtinFree: "内置・免密钥",
   builtinTitle: "由 TruthLens 服务器提供的 Gemini AI，不需要自己的 API 密钥",
+  retry: "重试",
+  err_AI_BUSY: "Google 免费 AI 目前太忙，请 1～2 分钟后点「重试」",
+  err_AI_QUOTA: "内置 AI 今天的免费额度用完了（或请求太频繁），请稍后再试",
+  err_AI_TIMEOUT: "AI 分析超时（视频可能太长），请点「重试」",
+  err_AI_NO_MODEL: "目前没有可用的 Gemini 模型",
+  err_AI_KEY_INVALID: "服务器的 Gemini 密钥无效，请到 Render 更新 GEMINI_API_KEY",
+  err_AI_DISABLED: "服务器尚未设置内置 AI",
 };
 
 const en = {
@@ -502,6 +516,13 @@ const en = {
   builtinName: "TruthLens AI",
   builtinFree: "built-in · no key",
   builtinTitle: "Gemini AI provided by the TruthLens server — no API key of your own needed",
+  retry: "Retry",
+  err_AI_BUSY: "Google's free AI is overloaded right now — wait 1–2 minutes and press Retry",
+  err_AI_QUOTA: "The built-in AI's free quota is used up for now (or too many requests) — try again later",
+  err_AI_TIMEOUT: "The AI analysis timed out (the video may be long) — press Retry",
+  err_AI_NO_MODEL: "No Gemini model is currently available",
+  err_AI_KEY_INVALID: "The server's Gemini key is invalid — update GEMINI_API_KEY on Render",
+  err_AI_DISABLED: "The server has no built-in AI configured",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

@@ -412,29 +412,43 @@ async function builtinGemini(payload) {
       } catch { /* frames only */ }
     }
   }
-  // Try the preferred model, then fall back to other Flash models when Google is overloaded / out of quota.
-  const healthy = (m) => !modelHealth[m] || modelHealth[m].ok || !/^404/.test(modelHealth[m].error || '');
-  const models = [geminiModel, ...geminiCandidates.filter(m => m !== geminiModel)].filter(healthy);
+  // Try the model that last answered, then other models. Transient errors (busy / quota / timeout)
+  // are retried with backoff; models Google reports as gone (404) are remembered and skipped.
+  const usable = (m) => !(modelHealth[m] && /^404/.test(modelHealth[m].error || ''));
+  const okFirst = [geminiModel, ...geminiCandidates].filter(usable)
+    .sort((a, b) => (modelHealth[b]?.ok ? 1 : 0) - (modelHealth[a]?.ok ? 1 : 0));
+  const models = [...new Set(okFirst)].slice(0, 6);
   const payloadJson = JSON.stringify(clean);
-  let last;
-  for (let i = 0; i < models.length && i < 7; i++) {
+  const errors = [];
+  for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const tries = modelHealth[model]?.ok ? 3 : 1; // keep trying a model that is known to work
+    for (let attempt = 0; attempt < tries; attempt++) {
       const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(i === 0 ? 120e3 : 150e3),
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(240e3),
       }).catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: e.name === 'TimeoutError' ? 'timeout' : String(e.message) } }) }));
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { j._truthlens = { model, nativeVideo }; return j; }
-      last = { status: r.status, msg: j?.error?.message };
+      if (r.ok) {
+        modelHealth[model] = { ...(modelHealth[model] || {}), ok: true, at: new Date().toISOString(), error: undefined };
+        if (model !== geminiModel) { geminiCandidates = [geminiModel, ...geminiCandidates].filter(x => x !== model); geminiModel = model; }
+        j._truthlens = { model, nativeVideo };
+        return j;
+      }
+      const msg = (j?.error?.message || '').slice(0, 200);
+      errors.push({ model, status: r.status, msg });
+      if (r.status === 404) { modelHealth[model] = { ok: false, at: new Date().toISOString(), error: `404 ${msg}` }; break; }
       if (r.status === 400 || r.status === 401 || r.status === 403) break; // not transient
-      if (attempt === 0 && (r.status === 503 || r.status === 500)) await new Promise(res => setTimeout(res, 2000));
-      else break; // timeouts / quota: go straight to the next model
+      if (attempt < tries - 1) await new Promise(res => setTimeout(res, 4000 * (attempt + 1)));
     }
-    if (last && (last.status === 401 || last.status === 403)) break;
-    if (last && last.status === 400 && !/model|not found|not supported/i.test(last.msg || '')) break;
+    const lastErr = errors[errors.length - 1];
+    if (lastErr && [401, 403].includes(lastErr.status)) break;
+    if (lastErr && lastErr.status === 400 && !/model|not found|not supported/i.test(lastErr.msg)) break;
   }
-  const code = last.status === 429 ? 'AI_QUOTA' : last.status === 400 ? 'BAD_REQUEST' : last.status === 401 || last.status === 403 ? 'AI_KEY_INVALID' : 'AI_BUSY';
-  throw httpError(last.status === 429 ? 429 : 502, code, (last.msg || '').slice(0, 300));
+  // Report the most meaningful error (not a "model not available" from a last-resort fallback).
+  const main = errors.find(e => e.status !== 404) || errors[0] || { status: 503, msg: 'no model available' };
+  const all404 = errors.length && errors.every(e => e.status === 404);
+  const code = all404 ? 'AI_NO_MODEL' : main.status === 429 ? 'AI_QUOTA' : main.status === 400 ? 'BAD_REQUEST' : [401, 403].includes(main.status) ? 'AI_KEY_INVALID' : main.status === 599 ? 'AI_TIMEOUT' : 'AI_BUSY';
+  throw httpError(main.status === 429 ? 429 : 502, code, `${main.model ? main.model + ': ' : ''}${main.msg}`.slice(0, 300));
 }
 
 function readBody(req, limit = 64 * 1024) {

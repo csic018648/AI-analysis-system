@@ -447,6 +447,8 @@ function startTimer() {
 
 function errorText(e) {
   if (e?.code === 'LINK') return e.message;
+  const m = String(e?.message || '').match(/^(AI_BUSY|AI_QUOTA|AI_TIMEOUT|AI_NO_MODEL|AI_KEY_INVALID|AI_DISABLED)\b:?\s*(.*)$/s);
+  if (m) return t('err_' + m[1]) + (m[2] ? ` (${m[2].slice(0, 160)})` : '');
   const code = e?.code || (e?.message === 'DECODE_FAILED' ? 'DECODE' : 'UNKNOWN');
   const base = t('err_' + code) || t('err_UNKNOWN');
   const msg = e?.message && e.message !== code && e.message !== 'DECODE_FAILED' ? e.message : '';
@@ -878,6 +880,7 @@ function onReportClick(e) {
     if (act === 'md') download(base + '.md', toMarkdown(rep, t), 'text/markdown');
     if (act === 'json') download(base + '.json', JSON.stringify(rep, null, 2), 'application/json');
     if (act === 'print') window.print();
+    if (act === 'retry') { run(); return; }
     if (act === 'share') {
       const c = rep.consensus;
       const v = t((rep.mode === 'text' ? 'tv_' : 'v_') + c.verdict);
