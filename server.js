@@ -49,6 +49,7 @@ const AI_RATE = Number(process.env.AI_RATE_LIMIT || 20);
 let geminiModel = process.env.GEMINI_MODEL || '';
 let geminiCandidates = []; // fallbacks when the preferred model is overloaded
 let lowResUnsupported = false;
+let geminiCatalog = []; // every model the key can use (shown in /api/health for diagnosis)
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -318,6 +319,8 @@ async function pickGeminiModel() {
     const r = await fetch(`${GEMINI_BASE}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': GEMINI_KEY }, signal: AbortSignal.timeout(15000) });
     const j = await r.json();
     const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
+    geminiCatalog = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => ({ name: m.name.replace(/^models\//, ''), display: m.displayName, in: m.inputTokenLimit, desc: (m.description || '').slice(0, 140) }));
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
     const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
     const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
@@ -479,7 +482,7 @@ async function handleApi(req, res, p) {
   if (p === 'api/health') {
     return sendJson(res, 200, {
       ok: true, service: 'truthlens-fetcher', version: VERSION, ytdlp: ytdlpVersion, tokenRequired: !!TOKEN,
-      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, available: Object.values(modelHealth).some(h => h.ok) || !Object.keys(modelHealth).length, fallbacks: geminiCandidates, models: modelHealth } : null,
+      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, available: Object.values(modelHealth).some(h => h.ok) || !Object.keys(modelHealth).length, fallbacks: geminiCandidates, models: modelHealth, catalog: geminiCatalog } : null,
     });
   }
   if (p === 'api/ai' && req.method === 'POST') {
