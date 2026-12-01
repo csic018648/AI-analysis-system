@@ -176,6 +176,8 @@ const zhTW = {
   verApp: "App",
   verServer: "伺服器",
   verAi: "內建 AI：",
+  updateReady: "有新版本可用",
+  updateNow: "立即更新",
 };
 
 const zhCN = {
@@ -354,6 +356,8 @@ const zhCN = {
   verApp: "App",
   verServer: "服务器",
   verAi: "内置 AI：",
+  updateReady: "有新版本可用",
+  updateNow: "立即更新",
 };
 
 const en = {
@@ -532,6 +536,8 @@ const en = {
   verApp: "App",
   verServer: "server",
   verAi: "built-in AI:",
+  updateReady: "A new version is available",
+  updateNow: "Update now",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

@@ -1,5 +1,5 @@
 // TruthLens service worker: offline app shell + Web Share Target.
-const VERSION = 'truthlens-v1.6.1';
+const VERSION = 'truthlens-v1.6.2';
 const SHARE_CACHE = 'truthlens-share';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
@@ -9,7 +9,8 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: 'reload' so the new version never precaches stale files from the HTTP cache.
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -43,14 +44,16 @@ self.addEventListener('fetch', (e) => {
   // Network first (so updates arrive immediately); fall back to cache when offline or slow.
   e.respondWith((async () => {
     const cached = () => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html'));
-    const net = fetch(e.request).then((res) => {
+    // 'no-cache' revalidates with the server, so a new deploy shows up immediately
+    // instead of after the host's HTTP cache expires.
+    const net = fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then((res) => {
       if (res.ok && res.type === 'basic') {
         const copy = res.clone();
-        caches.open(VERSION).then(c => c.put(e.request, copy));
+        caches.open(VERSION).then(c => c.put(e.request.url, copy));
       }
       return res;
     });
-    const timeout = new Promise(r => setTimeout(r, 3500, null));
+    const timeout = new Promise(r => setTimeout(r, 6000, null));
     const res = await Promise.race([net.catch(() => null), timeout]);
     if (res) return res;
     return (await cached()) || net;

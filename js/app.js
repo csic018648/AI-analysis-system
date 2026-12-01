@@ -31,7 +31,23 @@ bindEvents();
 const fetcherProbe = initFetcher();
 handleLaunch();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Always check for a new version; when it takes over, reload into it (or offer a button if busy).
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // first install, nothing old to replace
+    if (state.busy || state.report || state.file || state.link) showUpdateBanner();
+    else location.reload();
+  });
+}
+
+function showUpdateBanner() {
+  if ($('#updateBanner')) return;
+  const b = document.createElement('div');
+  b.id = 'updateBanner'; b.className = 'toast';
+  b.innerHTML = `${esc(t('updateReady'))} <button class="btn small primary">${esc(t('updateNow'))}</button>`;
+  b.querySelector('button').onclick = () => location.reload();
+  document.body.appendChild(b);
 }
 
 function toast(msg, ms = 3200) {

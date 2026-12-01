@@ -73,6 +73,7 @@ await test('version numbers agree (package.json, js/config.js, sw.js)', async ()
   const { APP_VERSION } = await import(path.join(ROOT, 'js/config.js'));
   assert.equal(APP_VERSION, pkg);
   assert.match(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8'), new RegExp(`truthlens-v${pkg.replace(/\./g, '\\.')}'`));
+  assert.ok(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').includes(`js/app.js?v=${pkg}"`), 'index.html script tag version');
 });
 
 await test('parseJsonLoose handles fences, prose and trailing commas', () => {
