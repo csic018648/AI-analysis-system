@@ -322,14 +322,24 @@ async function pickGeminiModel() {
     geminiCatalog = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map(m => ({ name: m.name.replace(/^models\//, ''), display: m.displayName, in: m.inputTokenLimit, desc: (m.description || '').slice(0, 140) }));
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-    const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
-    const flashAny = names.filter(n => /^gemini-\d+(\.\d+)?-flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp)/.test(n)).sort((a, b) => ver(b) - ver(a));
-    const lite = names.filter(n => /^gemini-\d+(\.\d+)?-flash-lite(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
-    const pro = names.filter(n => /^gemini-\d+(\.\d+)?-pro(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
-    // Flash first (fast, generous free quota), then Flash-Lite, then Pro (smaller free quota).
-    const ordered = [...new Set([...flash, ...flashAny.filter(n => !/preview/.test(n)), ...lite.slice(0, 3), ...pro.slice(0, 2), ...flashAny])];
+    const SPECIAL = /(tts|image|banana|live|audio|transcribe|robotics|computer-use|embedding|customtools|lyria|veo|imagen|exp)/;
+    const general = names.filter(n => /^gemini-/.test(n) && !SPECIAL.test(n));
+    // Newest generation first. Google's newest models may use codenames instead of "flash"/"pro"
+    // (e.g. gemini-4-neon); Neon is the default "medium" tier in Google's own tools.
+    const TIER = { neon: 0, carbon: 1, hydrogen: 2, argon: 3 };
+    const codename = (n) => (n.match(/^gemini-\d+(?:\.\d+)?-([a-z]+)$/) || [])[1];
+    const isNamedTier = (n) => { const c = codename(n); return c && !['flash', 'pro', 'ultra', 'nano', 'omni'].includes(c); };
+    const newest = general.filter(isNamedTier)
+      .sort((a, b) => ver(b) - ver(a) || (TIER[codename(a)] ?? 9) - (TIER[codename(b)] ?? 9));
+    const flash = general.filter(n => /^gemini-\d+(\.\d+)?-flash(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const lite = general.filter(n => /^gemini-\d+(\.\d+)?-flash-lite(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const pro = general.filter(n => /^gemini-\d+(\.\d+)?-pro(-\d+)?$/.test(n)).sort((a, b) => ver(b) - ver(a));
+    const aliases = ['gemini-flash-latest', 'gemini-pro-latest', 'gemini-flash-lite-latest'].filter(n => names.includes(n));
+    const top = Math.max(0, ...newest.map(ver));
+    // Only use codename models from the newest generation ahead of everything else.
+    const ordered = [...new Set([...newest.filter(n => ver(n) === top), ...aliases.slice(0, 1), ...flash.slice(0, 2), ...aliases.slice(1), ...lite.slice(0, 2), ...pro.slice(0, 1)])];
     geminiModel = ordered[0] || geminiModel;
-    geminiCandidates = ordered.slice(1, 10);
+    geminiCandidates = ordered.slice(1, 12);
   } catch { /* keep default */ }
   if (!process.env.GEMINI_MODEL) probeGeminiModels(); // pick one that actually answers (new models are often overloaded)
 }

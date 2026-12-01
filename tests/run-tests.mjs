@@ -165,10 +165,10 @@ const gemSrv = http0.createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   res.setHeader('content-type', 'application/json');
   if (req.method === 'GET' && req.url.startsWith('/v1beta/models')) {
-    return res.end(JSON.stringify({ models: ['gemini-2.5-flash', 'gemini-3-flash', 'gemini-3-pro', 'gemini-3-flash-lite'].map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) }));
+    return res.end(JSON.stringify({ models: ['gemini-2.5-flash', 'gemini-3-flash', 'gemini-3-pro', 'gemini-3-flash-lite', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash-tts', 'gemini-flash-latest'].map(n => ({ name: 'models/' + n, supportedGenerationMethods: ['generateContent'] })) }));
   }
   if (gemCapture.allBusy && req.method === 'POST') { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
-  if (gemCapture.failPrimary && req.url.includes('/gemini-3-flash:')) { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
+  if (gemCapture.failPrimary && req.url.includes('/gemini-4-neon:')) { res.statusCode = 503; return res.end(JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })); }
   gemCapture.url = req.url; gemCapture.key = req.headers['x-goog-api-key']; gemCapture.body = JSON.parse(body || '{}');
   res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'ai_generated', ai_probability: 93, confidence: 'high', manipulation_type: 'fully_generated', suspected_generator: 'Sora', summary: 'built-in mock', fake_evidence: [{ title: '手指融合', detail: 'x', category: 'anatomy', frame_index: 2, timestamp: '', box: [0.1, 0.1, 0.2, 0.2], strength: 'strong' }], real_evidence: [], limitations: [], verification_tips: [] }) }] }, finishReason: 'STOP' }] }));
 }).listen(PORT_GEM);
@@ -459,14 +459,15 @@ await test('downloader API: login-walled post falls back to page preview (cover 
 
 await test('BUILT-IN AI: user without any key gets real AI analysis of a shared link', async () => {
   const h = await (await fetch(URL_DL + 'api/health')).json();
-  assert.equal(h.ai?.model, 'gemini-3-flash');
+  assert.equal(h.ai?.model, 'gemini-4-neon');
+  assert.deepEqual(h.ai.fallbacks.slice(0, 3), ['gemini-4-hydrogen', 'gemini-flash-latest', 'gemini-3-flash']);
   const { ctx, page, errors } = await newPage({ mobile: true });
   await page.goto(URL_DL + '?url=' + encodeURIComponent(FIX_URL));
   await page.waitForSelector('#report:not([hidden]) .model-card', { timeout: 90000 });
   assert.match(await page.textContent('.model-card'), /TruthLens AI/);
   assert.match(await page.textContent('.verdict-label'), /AI 生成/);
   assert.equal(gemCapture.key, 'server-test-key');
-  assert.match(gemCapture.url, /gemini-3-flash:generateContent/);
+  assert.match(gemCapture.url, /gemini-4-neon:generateContent/);
   const parts = gemCapture.body.contents[0].parts;
   assert.ok(parts[0].inlineData?.mimeType === 'video/mp4', 'server attached the downloaded video');
   assert.equal(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length, 4, 'only 4 stills alongside the full video (saves quota)');
@@ -483,7 +484,7 @@ await test('BUILT-IN AI: overloaded model falls back to another Flash model', as
     const r = await fetch(URL_DL + 'api/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } }) });
     const j = await r.json();
     assert.equal(r.status, 200, JSON.stringify(j));
-    assert.equal(j._truthlens.model, 'gemini-2.5-flash');
+    assert.equal(j._truthlens.model, 'gemini-4-hydrogen');
   } finally { gemCapture.failPrimary = false; }
 });
 
