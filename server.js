@@ -419,7 +419,7 @@ const COMPAT_DEFS = [
   { id: 'zai', label: 'Z.ai GLM', env: 'ZAI_API_KEY', base: 'https://api.z.ai/api/paas/v4', models: ['glm-4.6v-flash'], discover: false, video: true, maxImages: 10 },
   { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true,
     want: /(vl|vision|omni|llava|multimodal|gemma-3|llama-4)/i, avoid: /(embed|retriev|rerank|ocr|parse|guard|safety|reward|clip|nv-dino|grounding|cosmos)/i,
-    prefer: [/nemotron.*(vl|omni)/i, /qwen.*vl/i, /llama-4-maverick/i, /llama-4-scout/i, /gemma-3-27b/i, /llama-3\.2-90b-vision/i, /mistral.*(small|medium)/i], maxImages: 8 },
+    prefer: [/nemotron.*super.*vl/i, /nemotron.*(vl|omni)/i, /qwen.*vl/i, /llama-4-maverick/i, /llama-4-scout/i, /gemma-3-27b/i, /llama-3\.2-90b-vision/i, /mistral.*(small|medium)/i], maxImages: 8 },
   { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY', base: 'https://openrouter.ai/api/v1', discover: true, freeOnly: true,
     prefer: [/qwen.*vl/i, /gemma-?[34]/i, /llama-4/i, /mistral-(small|medium)/i, /glm.*v/i, /kimi.*vl/i, /nemotron.*(vl|omni)/i], maxImages: 8 },
   { id: 'groq', label: 'Groq', env: 'GROQ_API_KEY', base: 'https://api.groq.com/openai/v1', discover: true, want: /(scout|maverick|vision|vl)/i, avoid: /(whisper|tts|guard)/i, prefer: [/maverick/i, /scout/i], maxImages: 5 },
@@ -493,30 +493,49 @@ function geminiToChat(body, maxImages, note) {
   return { system, content };
 }
 
-async function callCompat(p, model, chat, { json = true, timeoutMs = 150e3, maxTokens = 4096, video = null } = {}) {
+async function callCompat(p, model, chat, opts = {}) {
+  let r = await callCompatOnce(p, model, chat, opts);
+  // Reasoning models can spend the whole budget "thinking" and return empty content:
+  // retry with thinking switched off (NIM / vLLM style) and a bigger budget.
+  if (!r.ok && r.empty) r = await callCompatOnce(p, model, chat, { ...opts, noThink: true, maxTokens: Math.max(2048, (opts.maxTokens || 4096) * 2) });
+  return r;
+}
+
+async function callCompatOnce(p, model, chat, { json = true, timeoutMs = 150e3, maxTokens = 4096, video = null, noThink = false } = {}) {
   const content = video ? [{ type: 'video_url', video_url: { url: video } }, ...chat.content] : chat.content;
   const body = { model, messages: [...(chat.system ? [{ role: 'system', content: chat.system }] : []), { role: 'user', content }], max_tokens: maxTokens };
   if (json) body.response_format = { type: 'json_object' };
   if (p.id === 'zai') body.thinking = { type: 'disabled' };
+  if (noThink) {
+    body.chat_template_kwargs = { enable_thinking: false, thinking: false };
+    body.messages = [{ role: 'system', content: '/no_think' + (chat.system ? '\n' + chat.system : '') }, { role: 'user', content }];
+  }
   const r = await fetch(p.base + '/chat/completions', { method: 'POST', headers: compatHeaders(p), body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
     .catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: e.name === 'TimeoutError' ? 'timeout' : String(e.message) } }) }));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg = String(j?.error?.message || j?.message || j?.detail || j?.error || r.status).slice(0, 200);
+    // Unknown extra parameters: retry plainly.
+    if (noThink && r.status === 400) return callCompatOnce(p, model, chat, { json, timeoutMs, maxTokens, video, noThink: false });
     return { ok: false, status: r.status, msg };
   }
-  const m = j.choices?.[0]?.message;
+  const ch = j.choices?.[0];
+  const m = ch?.message;
   const text = typeof m?.content === 'string' ? m.content : (m?.content || []).map(c => c.text || '').join('');
-  if (!text) return { ok: false, status: 502, msg: 'empty response' };
-  return { ok: true, text };
+  if (!text || !text.trim()) {
+    return { ok: false, status: 502, empty: true, msg: `empty response (finish=${ch?.finish_reason || '?'}${m?.reasoning_content || m?.reasoning ? ', reasoning only' : ''})` };
+  }
+  // Strip a leading <think>…</think> block some open models emit inline.
+  return { ok: true, text: text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '') };
 }
 
 async function probeCompat(p) {
   await discoverCompat(p);
   const chat = { system: '', content: [{ type: 'text', text: 'What color is in this image? Answer with one word.' }, { type: 'image_url', image_url: { url: PROBE_PNG } }] };
   for (const model of p.candidates.slice(0, 5)) {
-    const r = await callCompat(p, model, chat, { json: false, timeoutMs: 30e3, maxTokens: 20 });
+    const r = await callCompat(p, model, chat, { json: false, timeoutMs: 60e3, maxTokens: 1024 });
     p.tried[model] = r.ok ? 'ok' : `${r.status} ${r.msg}`.slice(0, 120);
+    if (!r.ok && r.status === 404) p.candidates = p.candidates.filter(x => x !== model); // not available for this account
     if (r.ok) { p.model = model; p.ok = true; p.error = null; p.at = new Date().toISOString(); return; }
   }
   p.ok = false; p.at = new Date().toISOString();
@@ -541,7 +560,7 @@ async function tryCompat(p, payload) {
     if (p.video && payload.fileId && files.has(payload.fileId) && process.env.RENDER_EXTERNAL_URL && /^video\//.test(files.get(payload.fileId).mime)) {
       video = `${process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '')}/api/file/${payload.fileId}`;
     }
-    let r = await callCompat(p, model, chat, { video });
+    let r = await callCompat(p, model, chat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
     if (!r.ok && video && r.status === 400) { video = null; r = await callCompat(p, model, chat); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
     if (r.ok) {

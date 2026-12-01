@@ -171,9 +171,13 @@ const nvCapture = { down: false };
 const nvSrv = (await import('node:http')).createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   res.setHeader('content-type', 'application/json');
-  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'meta/llama-3.2-90b-vision-instruct' }, { id: 'nvidia/nemotron-nano-12b-v2-vl' }, { id: 'nvidia/nv-embedqa-e5-v5' }] }));
+  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'google/gemma-3-12b-it' }, { id: 'meta/llama-3.2-90b-vision-instruct' }, { id: 'nvidia/nemotron-nano-12b-v2-vl' }, { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }, { id: 'nvidia/nv-embedqa-e5-v5' }] }));
   const j = JSON.parse(body || '{}');
   if (nvCapture.down) { res.statusCode = 503; return res.end(JSON.stringify({ error: { message: 'busy' } })); }
+  if (j.model === 'nvidia/nemotron-3.5-super-vl-120b-a12b' && !j.chat_template_kwargs) {
+    return res.end(JSON.stringify({ model: j.model, choices: [{ finish_reason: 'length', message: { role: 'assistant', content: null, reasoning_content: 'thinking...' } }] }));
+  }
+  if (j.model === 'google/gemma-3-12b-it') { res.statusCode = 404; return res.end(JSON.stringify({ error: { message: "Function 'x': Not found for account" } })); }
   const isProbe = JSON.stringify(j).includes('What color is in this image');
   if (!isProbe) { nvCapture.body = j; nvCapture.auth = req.headers.authorization; }
   const text = isProbe ? 'red' : JSON.stringify({ verdict: 'likely_ai', ai_probability: 77, confidence: 'medium', manipulation_type: 'fully_generated', suspected_generator: '', summary: 'nvidia mock', fake_evidence: [], real_evidence: [], limitations: [], verification_tips: [] });
@@ -515,7 +519,7 @@ await test('BUILT-IN AI: overloaded model falls back to another Flash model', as
 await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from the frames', async () => {
   const h = await (await fetch(URL_DL + 'api/health')).json();
   assert.equal(h.ai.providers.nvidia.ok, true, JSON.stringify(h.ai.providers.nvidia));
-  assert.equal(h.ai.providers.nvidia.model, 'nvidia/nemotron-nano-12b-v2-vl');
+  assert.equal(h.ai.providers.nvidia.model, 'nvidia/nemotron-3.5-super-vl-120b-a12b', JSON.stringify(h.ai.providers.nvidia.tried));
   gemCapture.allBusy = true;
   const { ctx, page } = await newPage();
   try {
@@ -524,7 +528,8 @@ await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from t
     await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
     await page.click('#runBtn');
     await page.waitForSelector('#report:not([hidden]) .model-card:not(.err)', { timeout: 120000 });
-    assert.match(await page.textContent('.model-card'), /NVIDIA · nvidia\/nemotron-nano-12b-v2-vl/);
+    assert.match(await page.textContent('.model-card'), /NVIDIA · nvidia\/nemotron-3\.5-super-vl-120b-a12b/);
+    assert.deepEqual(nvCapture.body.chat_template_kwargs, { enable_thinking: false, thinking: false });
     assert.equal(nvCapture.auth, 'Bearer nv-test-key');
     const content = nvCapture.body.messages.at(-1).content;
     assert.ok(content.filter(c => c.type === 'image_url').length >= 4, 'frames sent');
