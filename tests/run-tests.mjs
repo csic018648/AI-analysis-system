@@ -68,6 +68,13 @@ await test('i18n: every key used in code/HTML exists', () => {
   assert.deepEqual(missing, []);
 });
 
+await test('version numbers agree (package.json, js/config.js, sw.js)', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const { APP_VERSION } = await import(path.join(ROOT, 'js/config.js'));
+  assert.equal(APP_VERSION, pkg);
+  assert.match(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8'), new RegExp(`truthlens-v${pkg.replace(/\./g, '\\.')}'`));
+});
+
 await test('parseJsonLoose handles fences, prose and trailing commas', () => {
   assert.equal(prompt.parseJsonLoose('```json\n{"a":1}\n```').a, 1);
   assert.equal(prompt.parseJsonLoose('Here is the result: {"a":2} hope it helps').a, 2);
@@ -465,6 +472,9 @@ await test('BUILT-IN AI: user without any key gets real AI analysis of a shared 
   await page.goto(URL_DL + '?url=' + encodeURIComponent(FIX_URL));
   await page.waitForSelector('#report:not([hidden]) .model-card', { timeout: 90000 });
   assert.match(await page.textContent('.model-card'), /TruthLens AI/);
+  const pkgV = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  assert.equal(await page.textContent('#appVersion'), 'v' + pkgV);
+  assert.match(await page.textContent('#versionLine'), new RegExp(`伺服器 v${pkgV.replace(/\./g, '\\.')}.*gemini-4-neon`));
   assert.match(await page.textContent('.verdict-label'), /AI 生成/);
   assert.equal(gemCapture.key, 'server-test-key');
   assert.match(gemCapture.url, /gemini-4-neon:generateContent/);

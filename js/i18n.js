@@ -173,6 +173,9 @@ const zhTW = {
   err_AI_NO_MODEL: "目前沒有可用的 Gemini 模型",
   err_AI_KEY_INVALID: "伺服器的 Gemini 金鑰無效，請到 Render 更新 GEMINI_API_KEY",
   err_AI_DISABLED: "伺服器尚未設定內建 AI",
+  verApp: "App",
+  verServer: "伺服器",
+  verAi: "內建 AI：",
 };
 
 const zhCN = {
@@ -348,6 +351,9 @@ const zhCN = {
   err_AI_NO_MODEL: "目前没有可用的 Gemini 模型",
   err_AI_KEY_INVALID: "服务器的 Gemini 密钥无效，请到 Render 更新 GEMINI_API_KEY",
   err_AI_DISABLED: "服务器尚未设置内置 AI",
+  verApp: "App",
+  verServer: "服务器",
+  verAi: "内置 AI：",
 };
 
 const en = {
@@ -523,6 +529,9 @@ const en = {
   err_AI_NO_MODEL: "No Gemini model is currently available",
   err_AI_KEY_INVALID: "The server's Gemini key is invalid — update GEMINI_API_KEY on Render",
   err_AI_DISABLED: "The server has no built-in AI configured",
+  verApp: "App",
+  verServer: "server",
+  verAi: "built-in AI:",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

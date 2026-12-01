@@ -9,7 +9,7 @@ import {
 } from './prompt.js';
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
 import { loadSettings, saveSettings, isConfigured, saveReport, listReports, getReport, deleteReport, clearReports } from './store.js';
-import { DEFAULT_FETCHER_URL } from './config.js';
+import { DEFAULT_FETCHER_URL, APP_VERSION } from './config.js';
 import { analyzePostText, analyzeTextLocal, verifyLinks } from './heuristics.js';
 import { extractUrl, platformOf, youtubeId, isDirectMedia, fetcherHealth, fetchViaService, fetchDirect, youtubeThumb, canonicalYoutube, LinkError } from './link.js';
 
@@ -276,7 +276,19 @@ function linkPlanText(url, plat) {
   return t('planNoFetcher');
 }
 
+function updateVersionLine() {
+  $('#appVersion').textContent = 'v' + APP_VERSION;
+  const f = state.fetcher;
+  const parts = [`${t('verApp')} v${APP_VERSION}`];
+  if (f && f.version) parts.push(`${t('verServer')} v${f.version}`);
+  else if (f && f.ok === null) parts.push(`${t('verServer')} …`);
+  else if (f && f.ok === false) parts.push(`${t('verServer')} ✕`);
+  if (f && f.ai && f.ai.model) parts.push(`${t('verAi')} ${f.ai.model}`);
+  $('#versionLine').textContent = parts.join(' · ');
+}
+
 function updateFetcherStatus() {
+  updateVersionLine();
   const el = $('#fetcherStatus');
   const f = state.fetcher;
   if (!f) { el.innerHTML = `<span class="dot"></span>${esc(t('fetcherNone'))}`; return; }
@@ -307,7 +319,7 @@ async function probeFetchers(base) {
     try {
       const j = await fetcherHealth(here, settings.fetcherToken, 4000);
       if (!j.ytdlp && !j.ai) throw new Error('no yt-dlp');
-      state.fetcher = { base: here, token: settings.fetcherToken, ok: true, sameOrigin: true, ai: j.ai || null, ytdlp: !!j.ytdlp };
+      state.fetcher = { base: here, token: settings.fetcherToken, ok: true, sameOrigin: true, ai: j.ai || null, ytdlp: !!j.ytdlp, version: j.version || '' };
       updateFetcherStatus(); renderChips();
       return;
     } catch { /* not served by a TruthLens server */ }
@@ -316,7 +328,7 @@ async function probeFetchers(base) {
   // Wake / check the remote downloader in the background (free hosts sleep).
   const f = state.fetcher;
   f.health = fetcherHealth(base, settings.fetcherToken, 75000)
-    .then(j => { f.ok = !!(j.ytdlp || j.ai); f.ai = j.ai || null; f.ytdlp = !!j.ytdlp; }, () => { f.ok = false; })
+    .then(j => { f.ok = !!(j.ytdlp || j.ai); f.ai = j.ai || null; f.ytdlp = !!j.ytdlp; f.version = j.version || ''; }, () => { f.ok = false; })
     .finally(() => { updateFetcherStatus(); renderChips(); });
 }
 
