@@ -1,5 +1,5 @@
 // TruthLens service worker: offline app shell + Web Share Target.
-const VERSION = 'truthlens-v1.6.2';
+const VERSION = 'truthlens-v1.7.0';
 const SHARE_CACHE = 'truthlens-share';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/style.css',

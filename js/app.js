@@ -775,7 +775,8 @@ async function runMediaFile(ids) {
   const user = mediaUserPrompt({ ...base, nativeVideo: false });
   const userNative = mediaUserPrompt({ ...base, nativeVideo: true });
   // The built-in AI already watches the whole video: send only a few stills to save the shared quota.
-  const pickIdx = images.length > 4 ? [0, 1, 2, 3].map(k => Math.round(k * (images.length - 1) / 3)) : images.map((_, k) => k);
+  // (6 stills: enough for the free fallback providers that cannot watch video.)
+  const pickIdx = images.length > 6 ? [0, 1, 2, 3, 4, 5].map(k => Math.round(k * (images.length - 1) / 5)) : images.map((_, k) => k);
   const fewImages = pickIdx.map(k => images[k]);
   const userNativeFew = mediaUserPrompt({ ...base, frames: pickIdx.map(k => frames[k]), nativeVideo: true });
 

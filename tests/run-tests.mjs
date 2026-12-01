@@ -165,7 +165,20 @@ await test('metadata: camera JPEG EXIF parsed', async () => {
 /* ------------------------------ E2E tests ------------------------------ */
 console.log('\nBrowser end-to-end tests');
 const { chromium, devices } = require('playwright');
-const PORT = 8765, PORT_DL = 8766, PORT_FIX = 8767, PORT_GEM = 8768;
+const PORT = 8765, PORT_DL = 8766, PORT_FIX = 8767, PORT_GEM = 8768, PORT_NV = 8769;
+// Fake OpenAI-compatible free provider (stands in for NVIDIA NIM) used by the built-in AI pool.
+const nvCapture = { down: false };
+const nvSrv = (await import('node:http')).createServer(async (req, res) => {
+  let body = ''; for await (const c of req) body += c;
+  res.setHeader('content-type', 'application/json');
+  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'meta/llama-3.2-90b-vision-instruct' }, { id: 'nvidia/nemotron-nano-12b-v2-vl' }, { id: 'nvidia/nv-embedqa-e5-v5' }] }));
+  const j = JSON.parse(body || '{}');
+  if (nvCapture.down) { res.statusCode = 503; return res.end(JSON.stringify({ error: { message: 'busy' } })); }
+  const isProbe = JSON.stringify(j).includes('What color is in this image');
+  if (!isProbe) { nvCapture.body = j; nvCapture.auth = req.headers.authorization; }
+  const text = isProbe ? 'red' : JSON.stringify({ verdict: 'likely_ai', ai_probability: 77, confidence: 'medium', manipulation_type: 'fully_generated', suspected_generator: '', summary: 'nvidia mock', fake_evidence: [], real_evidence: [], limitations: [], verification_tips: [] });
+  res.end(JSON.stringify({ model: j.model, choices: [{ message: { role: 'assistant', content: text } }] }));
+}).listen(PORT_NV);
 // Fake Google Gemini API used by the server's built-in AI.
 const gemCapture = {};
 const http0 = await import('node:http');
@@ -185,7 +198,7 @@ const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)]
 // App server WITH link downloader (like the Docker / Render deployment)
 let hasYtdlp = true;
 try { execFileSync('yt-dlp', ['--version']); } catch { hasYtdlp = false; }
-const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100', GEMINI_API_KEY: 'server-test-key', GEMINI_BASE: `http://127.0.0.1:${PORT_GEM}` } });
+const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100', GEMINI_API_KEY: 'server-test-key', GEMINI_BASE: `http://127.0.0.1:${PORT_GEM}`, NVIDIA_API_KEY: 'nv-test-key', NVIDIA_BASE_URL: `http://127.0.0.1:${PORT_NV}/v1` } });
 // A plain file host standing in for a social-media site
 const http = await import('node:http');
 const POST_HTML = `<!doctype html><html><head><meta property="og:site_name" content="Instagram">
@@ -481,7 +494,7 @@ await test('BUILT-IN AI: user without any key gets real AI analysis of a shared 
   assert.match(gemCapture.url, /gemini-4-neon:generateContent/);
   const parts = gemCapture.body.contents[0].parts;
   assert.ok(parts[0].inlineData?.mimeType === 'video/mp4', 'server attached the downloaded video');
-  assert.equal(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length, 4, 'only 4 stills alongside the full video (saves quota)');
+  assert.equal(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length, 6, 'only 6 stills alongside the full video (saves quota)');
   assert.equal(gemCapture.body.generationConfig.mediaResolution, 'MEDIA_RESOLUTION_LOW');
   assert.ok(await page.locator('.model-card .pill', { hasText: /完整影片/ }).count() === 1);
   await page.screenshot({ path: path.join(OUT, 'mobile-builtin-ai.png'), fullPage: true });
@@ -499,8 +512,29 @@ await test('BUILT-IN AI: overloaded model falls back to another Flash model', as
   } finally { gemCapture.failPrimary = false; }
 });
 
-await test('BUILT-IN AI: all models busy → clear message + retry button', async () => {
+await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from the frames', async () => {
+  const h = await (await fetch(URL_DL + 'api/health')).json();
+  assert.equal(h.ai.providers.nvidia.ok, true, JSON.stringify(h.ai.providers.nvidia));
+  assert.equal(h.ai.providers.nvidia.model, 'nvidia/nemotron-nano-12b-v2-vl');
   gemCapture.allBusy = true;
+  const { ctx, page } = await newPage();
+  try {
+    await page.goto(URL_DL);
+    await page.waitForSelector('.chip[data-id=builtin]');
+    await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .model-card:not(.err)', { timeout: 120000 });
+    assert.match(await page.textContent('.model-card'), /NVIDIA · nvidia\/nemotron-nano-12b-v2-vl/);
+    assert.equal(nvCapture.auth, 'Bearer nv-test-key');
+    const content = nvCapture.body.messages.at(-1).content;
+    assert.ok(content.filter(c => c.type === 'image_url').length >= 4, 'frames sent');
+    assert.ok(content.some(c => c.type === 'text' && /Only still frames/.test(c.text)), 'told it has stills only');
+    assert.equal(nvCapture.body.messages[0].role, 'system');
+  } finally { gemCapture.allBusy = false; await ctx.close(); }
+});
+
+await test('BUILT-IN AI: all providers busy → clear message + retry button', async () => {
+  gemCapture.allBusy = true; nvCapture.down = true;
   const { ctx, page } = await newPage();
   try {
     await page.goto(URL_DL);
@@ -509,10 +543,10 @@ await test('BUILT-IN AI: all models busy → clear message + retry button', asyn
     await page.click('#runBtn');
     await page.waitForSelector('#report:not([hidden]) .model-card.err', { timeout: 120000 });
     assert.match(await page.textContent('.model-card.err'), /太忙碌/);
-    gemCapture.allBusy = false;
+    gemCapture.allBusy = false; nvCapture.down = false;
     await page.click('.model-card.err [data-act=retry]');
     await page.waitForSelector('#report:not([hidden]) .model-card:not(.err)', { timeout: 120000 });
-  } finally { gemCapture.allBusy = false; await ctx.close(); }
+  } finally { gemCapture.allBusy = false; nvCapture.down = false; await ctx.close(); }
 });
 
 await test('NO AI at all: report says it cannot judge instead of a fake 50%', async () => {
@@ -665,6 +699,6 @@ if (process.env.TRUTHLENS_LIVE && process.env.ANTHROPIC_API_KEY) {
 }
 
 await browser.close();
-srv.kill(); srvDl.kill(); fixSrv.close(); gemSrv.close();
+srv.kill(); srvDl.kill(); fixSrv.close(); gemSrv.close(); nvSrv.close();
 console.log(`\n${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);

@@ -61,6 +61,20 @@ node server.js
 - 使用者若自己填了 Claude / Gemini / ChatGPT 金鑰，預設改用自己的金鑰，內建 AI 可在模型選項中再勾選。
 - 注意：Google 免費方案的內容可能被 Google 用於改善服務；若在意隱私，可在 Google AI Studio 為該專案啟用付費方案。
 
+### 免費 AI 備援池（讓內建 AI 更穩定）
+
+各家免費方案都有額度限制、也常塞車，單靠一家不穩定。下載服務可以同時設定多家**免費**服務的金鑰，一家忙碌或額度用完就自動換下一家：
+
+| 環境變數 | 服務 | 取得金鑰 | 說明 |
+|---|---|---|---|
+| `GEMINI_API_KEY` | Google Gemini | https://aistudio.google.com/apikey | 唯一能直接看完整影片＋聲音；免費方案常塞車 |
+| `NVIDIA_API_KEY` | NVIDIA NIM | https://build.nvidia.com （登入後 Get API Key） | 免費、約每分鐘 40 次，多種開源視覺模型（Nemotron VL、Qwen VL、Llama…） |
+| `OPENROUTER_API_KEY` | OpenRouter | https://openrouter.ai/keys | 免費模型每天約 50 次，自動挑選免費的視覺模型 |
+| `ZAI_API_KEY` | Z.ai（智譜 GLM） | https://z.ai/manage-apikey/apikey-list | GLM-4.6V-Flash 官方標示免費，可看圖片與影片 |
+| `GROQ_API_KEY`、`COHERE_API_KEY` | Groq、Cohere | 各自官網 | 選用 |
+
+在 Render → Environment 加入任意幾個即可（不用全部）。`/api/health` 會顯示每家服務的實測狀態。各家免費額度與條款會變動，請以官網為準。
+
 ## 📲 從社群 App 一鍵分享 → 自動鑑定
 
 - **Android**：用 Chrome 打開 TruthLens →「安裝應用程式」。之後在 TikTok / YouTube / IG / FB 按「分享」→ 選 **TruthLens**，會自動開啟並立即開始分析，完成後直接顯示報告。

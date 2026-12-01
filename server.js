@@ -22,6 +22,9 @@
 //   GEMINI_MODEL      model for the built-in AI (default: newest available "flash" model)
 //   AI_RATE_LIMIT     built-in AI analyses per IP per hour (default 20)
 //   GEMINI_BASE       Gemini API base URL (testing only)
+//   NVIDIA_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY, GROQ_API_KEY, COHERE_API_KEY
+//                     optional free AI providers; the built-in AI fails over between all configured
+//                     providers (<ID>_MODEL pins a model, <ID>_BASE_URL overrides the endpoint)
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -405,6 +408,185 @@ async function geminiUploadFile(f) {
   return { fileData: { mimeType: f.mime, fileUri: file.uri } };
 }
 
+
+/* ------------------------------ Free AI pool (OpenAI-compatible providers) ------------------------------ */
+// Free tiers are rationed and often busy. Configure several and the server fails over automatically.
+// Each needs only a free account (no credit card at the time of writing; check each provider's terms).
+
+const PROBE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAhklEQVR4nO3XsQ3DIABFwZBpGMH7V4yQMRjBC5D62dJdiWmekCz9seb8nMy1jue/63rU/e/x9EUE1ATUBNTG3vv44Wn/+3/3X/8CAmoCagJqwx6ICagJqAmo2QM1ATUBNQE1e6AmoCagJqBmD9QE1ATUBNTsgZqAmoCagJo9UBNQE1ATULsBXPRkGdEPsZgAAAAASUVORK5CYII=';
+
+const COMPAT_DEFS = [
+  { id: 'zai', label: 'Z.ai GLM', env: 'ZAI_API_KEY', base: 'https://api.z.ai/api/paas/v4', models: ['glm-4.6v-flash'], discover: false, video: true, maxImages: 10 },
+  { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true,
+    want: /(vl|vision|omni|llava|multimodal|gemma-3|llama-4)/i, avoid: /(embed|retriev|rerank|ocr|parse|guard|safety|reward|clip|nv-dino|grounding|cosmos)/i,
+    prefer: [/nemotron.*(vl|omni)/i, /qwen.*vl/i, /llama-4-maverick/i, /llama-4-scout/i, /gemma-3-27b/i, /llama-3\.2-90b-vision/i, /mistral.*(small|medium)/i], maxImages: 8 },
+  { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY', base: 'https://openrouter.ai/api/v1', discover: true, freeOnly: true,
+    prefer: [/qwen.*vl/i, /gemma-?[34]/i, /llama-4/i, /mistral-(small|medium)/i, /glm.*v/i, /kimi.*vl/i, /nemotron.*(vl|omni)/i], maxImages: 8 },
+  { id: 'groq', label: 'Groq', env: 'GROQ_API_KEY', base: 'https://api.groq.com/openai/v1', discover: true, want: /(scout|maverick|vision|vl)/i, avoid: /(whisper|tts|guard)/i, prefer: [/maverick/i, /scout/i], maxImages: 5 },
+  { id: 'cohere', label: 'Cohere', env: 'COHERE_API_KEY', base: 'https://api.cohere.ai/compatibility/v1', models: ['command-a-vision-07-2025'], discover: false, maxImages: 8 },
+];
+
+const compatProviders = COMPAT_DEFS
+  .filter(d => process.env[d.env])
+  .map(d => ({
+    ...d,
+    key: process.env[d.env],
+    base: (process.env[d.id.toUpperCase() + '_BASE_URL'] || d.base).replace(/\/$/, ''),
+    candidates: process.env[d.id.toUpperCase() + '_MODEL'] ? [process.env[d.id.toUpperCase() + '_MODEL']] : (d.models || []),
+    model: null, ok: null, error: null, at: null, tried: {},
+  }));
+
+function compatHeaders(p) {
+  const h = { 'content-type': 'application/json', authorization: 'Bearer ' + p.key };
+  if (p.id === 'openrouter') { h['HTTP-Referer'] = 'https://github.com/csic018648/AI-analysis-system'; h['X-Title'] = 'TruthLens'; }
+  return h;
+}
+
+async function discoverCompat(p) {
+  if (!p.discover || (process.env[p.id.toUpperCase() + '_MODEL'])) return;
+  try {
+    const r = await fetch(p.base + '/models', { headers: compatHeaders(p), signal: AbortSignal.timeout(20000) });
+    const j = await r.json();
+    let list = (j.data || j.models || []);
+    if (p.freeOnly) {
+      list = list.filter(m => (String(m.id).endsWith(':free') || (m.pricing && Number(m.pricing.prompt) === 0 && Number(m.pricing.completion) === 0))
+        && ((m.architecture?.input_modalities || []).includes('image') || /image/.test(m.architecture?.modality || '')));
+    } else {
+      list = list.filter(m => p.want.test(m.id) && !(p.avoid && p.avoid.test(m.id)));
+    }
+    const score = (id) => { const i = (p.prefer || []).findIndex(re => re.test(id)); return i < 0 ? 99 : i; };
+    const ids = list.map(m => m.id).sort((a, b) => score(a) - score(b));
+    p.candidates = [...new Set([...p.candidates, ...ids])].slice(0, 8);
+  } catch (e) { p.error = 'model list: ' + String(e.message).slice(0, 80); }
+}
+
+function maxImagesFor(p, model) {
+  if (/llama-3\.2.*vision/i.test(model)) return 1;
+  return p.maxImages || 8;
+}
+
+/** Convert the Gemini-style request the app sends into an OpenAI chat request. */
+function geminiToChat(body, maxImages, note) {
+  const system = (body.systemInstruction?.parts || []).map(x => x.text).filter(Boolean).join('\n');
+  const parts = (body.contents?.[0]?.parts || []).filter(x => x.text != null || (x.inlineData && /^image\//.test(x.inlineData.mimeType)));
+  const imgIdx = parts.map((x, i) => (x.inlineData ? i : -1)).filter(i => i >= 0);
+  let keep = new Set(imgIdx);
+  if (imgIdx.length > maxImages) {
+    keep = new Set(Array.from({ length: maxImages }, (_, k) => imgIdx[Math.round(k * (imgIdx.length - 1) / Math.max(1, maxImages - 1))]));
+  }
+  const content = [];
+  parts.forEach((x, i) => {
+    if (x.inlineData) {
+      if (keep.has(i)) content.push({ type: 'image_url', image_url: { url: `data:${x.inlineData.mimeType};base64,${x.inlineData.data}` } });
+      return;
+    }
+    // Drop the "Frame N @ t" label of a dropped frame.
+    const next = parts[i + 1];
+    if (next && next.inlineData && !keep.has(i + 1) && /^Frame \d+/.test(x.text)) return;
+    let text = x.text;
+    // Only Gemini receives the full video; tell other models they only have stills.
+    text = text.replace(/^The full original video \(with audio[^\n]*\n?/m, 'Only still frames of the video are attached (no audio, no motion). Judge from these stills.\n');
+    content.push({ type: 'text', text });
+  });
+  if (imgIdx.length > keep.size) content.push({ type: 'text', text: `(${keep.size} of the ${imgIdx.length} frames are attached due to model limits.)` });
+  if (note) content.push({ type: 'text', text: note });
+  return { system, content };
+}
+
+async function callCompat(p, model, chat, { json = true, timeoutMs = 150e3, maxTokens = 4096, video = null } = {}) {
+  const content = video ? [{ type: 'video_url', video_url: { url: video } }, ...chat.content] : chat.content;
+  const body = { model, messages: [...(chat.system ? [{ role: 'system', content: chat.system }] : []), { role: 'user', content }], max_tokens: maxTokens };
+  if (json) body.response_format = { type: 'json_object' };
+  if (p.id === 'zai') body.thinking = { type: 'disabled' };
+  const r = await fetch(p.base + '/chat/completions', { method: 'POST', headers: compatHeaders(p), body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
+    .catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: e.name === 'TimeoutError' ? 'timeout' : String(e.message) } }) }));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const msg = String(j?.error?.message || j?.message || j?.detail || j?.error || r.status).slice(0, 200);
+    return { ok: false, status: r.status, msg };
+  }
+  const m = j.choices?.[0]?.message;
+  const text = typeof m?.content === 'string' ? m.content : (m?.content || []).map(c => c.text || '').join('');
+  if (!text) return { ok: false, status: 502, msg: 'empty response' };
+  return { ok: true, text };
+}
+
+async function probeCompat(p) {
+  await discoverCompat(p);
+  const chat = { system: '', content: [{ type: 'text', text: 'What color is in this image? Answer with one word.' }, { type: 'image_url', image_url: { url: PROBE_PNG } }] };
+  for (const model of p.candidates.slice(0, 5)) {
+    const r = await callCompat(p, model, chat, { json: false, timeoutMs: 30e3, maxTokens: 20 });
+    p.tried[model] = r.ok ? 'ok' : `${r.status} ${r.msg}`.slice(0, 120);
+    if (r.ok) { p.model = model; p.ok = true; p.error = null; p.at = new Date().toISOString(); return; }
+  }
+  p.ok = false; p.at = new Date().toISOString();
+  p.error = p.candidates.length ? 'no model answered' : (p.error || 'no vision model found');
+}
+
+let compatTimer = null;
+async function probeAllCompat() {
+  clearTimeout(compatTimer);
+  await Promise.all(compatProviders.map(p => probeCompat(p).catch(() => {})));
+  // Re-check broken providers every 10 minutes, healthy ones every hour.
+  compatTimer = setTimeout(probeAllCompat, (compatProviders.every(p => p.ok) ? 60 : 10) * 60e3);
+  compatTimer.unref();
+}
+
+async function tryCompat(p, payload) {
+  const order = [...new Set([p.model, ...p.candidates].filter(Boolean))].slice(0, 3);
+  let last = null;
+  for (const model of order) {
+    const chat = geminiToChat(payload.body, maxImagesFor(p, model));
+    let video = null;
+    if (p.video && payload.fileId && files.has(payload.fileId) && process.env.RENDER_EXTERNAL_URL && /^video\//.test(files.get(payload.fileId).mime)) {
+      video = `${process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '')}/api/file/${payload.fileId}`;
+    }
+    let r = await callCompat(p, model, chat, { video });
+    if (!r.ok && video && r.status === 400) { video = null; r = await callCompat(p, model, chat); }
+    if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
+    if (r.ok) {
+      p.model = model; p.ok = true; p.error = null;
+      return { candidates: [{ content: { parts: [{ text: r.text }] }, finishReason: 'STOP' }], _truthlens: { model: `${p.label} · ${model}`, provider: p.id, nativeVideo: !!video } };
+    }
+    last = { provider: p.id, model, status: r.status, msg: r.msg };
+    if ([401, 403].includes(r.status)) { p.ok = false; p.error = `${r.status} ${r.msg}`; break; }
+  }
+  throw Object.assign(new Error('compat failed'), { last });
+}
+
+function geminiUsable() { return !!GEMINI_KEY && (Object.values(modelHealth).some(h => h.ok) || !Object.keys(modelHealth).length); }
+
+/** Built-in AI: Gemini (can watch the video) first when it works, then the free pool. */
+async function builtinAI(payload) {
+  const errors = [];
+  const order = [];
+  if (geminiUsable()) order.push('gemini');
+  for (const p of compatProviders.filter(x => x.ok !== false)) order.push(p);
+  for (const p of compatProviders.filter(x => x.ok === false)) order.push(p); // last resort: maybe recovered
+  if (GEMINI_KEY && !geminiUsable()) order.push('gemini');
+  if (!order.length) throw httpError(503, 'AI_DISABLED');
+  for (const p of order) {
+    try {
+      if (p === 'gemini') return await builtinGemini(JSON.parse(JSON.stringify(payload)));
+      return await tryCompat(p, payload);
+    } catch (e) {
+      if (e.code === 'BAD_REQUEST' && p === 'gemini' && !compatProviders.length) throw e;
+      errors.push(e.last || { provider: 'gemini', status: e.status === 429 ? 429 : 503, msg: `${e.code}: ${e.detail || ''}` });
+    }
+  }
+  const main = errors.find(e => e.status === 429) ? errors.find(e => e.status !== 429 && e.status !== 404) || errors[0] : errors[0];
+  const code = errors.every(e => e.status === 429) ? 'AI_QUOTA' : errors.some(e => e.status === 599) && errors.every(e => [599, 503, 429].includes(e.status)) ? 'AI_BUSY' : 'AI_BUSY';
+  throw httpError(502, code, errors.map(e => `${e.provider}${e.model ? '/' + e.model : ''}: ${e.status} ${String(e.msg).slice(0, 80)}`).join(' | ').slice(0, 600));
+}
+
+function aiStatus() {
+  const providers = {};
+  if (GEMINI_KEY) providers.gemini = { ok: geminiUsable(), model: geminiModel, video: true };
+  for (const p of compatProviders) providers[p.id] = { ok: p.ok, model: p.model, error: p.error || undefined, at: p.at, tried: p.tried, candidates: p.candidates };
+  const firstOk = (GEMINI_KEY && geminiUsable()) ? geminiModel : (compatProviders.find(p => p.ok)?.label ? `${compatProviders.find(p => p.ok).label} · ${compatProviders.find(p => p.ok).model}` : geminiModel);
+  return { firstOk, providers, available: Object.values(providers).some(x => x.ok !== false) };
+}
+
 /** Forward a Gemini generateContent body with the server's key. Optionally attaches a downloaded file. */
 async function builtinGemini(payload) {
   const body = payload.body;
@@ -433,15 +615,17 @@ async function builtinGemini(payload) {
   const usable = (m) => !(modelHealth[m] && /^404/.test(modelHealth[m].error || ''));
   const okFirst = [geminiModel, ...geminiCandidates].filter(usable)
     .sort((a, b) => (modelHealth[b]?.ok ? 1 : 0) - (modelHealth[a]?.ok ? 1 : 0));
-  const models = [...new Set(okFirst)].slice(0, 6);
+  // With other free providers configured, give up on Gemini sooner and let the pool answer.
+  const poolExists = compatProviders.length > 0;
+  const models = [...new Set(okFirst)].slice(0, poolExists ? 3 : 6);
   let payloadJson = JSON.stringify(clean);
   const errors = [];
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const tries = modelHealth[model]?.ok ? 3 : 1; // keep trying a model that is known to work
+    const tries = modelHealth[model]?.ok ? (poolExists ? 2 : 3) : 1; // keep trying a model that is known to work
     for (let attempt = 0; attempt < tries; attempt++) {
       const r = await fetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(240e3),
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: payloadJson, signal: AbortSignal.timeout(poolExists ? 100e3 : 240e3),
       }).catch(e => ({ ok: false, status: 599, json: async () => ({ error: { message: e.name === 'TimeoutError' ? 'timeout' : String(e.message) } }) }));
       const j = await r.json().catch(() => ({}));
       if (r.ok) {
@@ -492,17 +676,20 @@ async function handleApi(req, res, p) {
   if (p === 'api/health') {
     return sendJson(res, 200, {
       ok: true, service: 'truthlens-fetcher', version: VERSION, ytdlp: ytdlpVersion, tokenRequired: !!TOKEN,
-      ai: GEMINI_KEY ? { provider: 'gemini', model: geminiModel, available: Object.values(modelHealth).some(h => h.ok) || !Object.keys(modelHealth).length, fallbacks: geminiCandidates, models: modelHealth, catalog: geminiCatalog } : null,
+      ai: (GEMINI_KEY || compatProviders.length) ? (() => {
+        const st = aiStatus();
+        return { provider: 'pool', model: st.firstOk, available: st.available, providers: st.providers, fallbacks: geminiCandidates, models: modelHealth, catalog: geminiCatalog };
+      })() : null,
     });
   }
   if (p === 'api/ai' && req.method === 'POST') {
     if (!tokenOk(req)) return sendJson(res, 401, { error: 'BAD_TOKEN' });
-    if (!GEMINI_KEY) return sendJson(res, 503, { error: 'AI_DISABLED' });
+    if (!GEMINI_KEY && !compatProviders.length) return sendJson(res, 503, { error: 'AI_DISABLED' });
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
     if (!aiRateOk(ip)) return sendJson(res, 429, { error: 'RATE_LIMIT' });
     try {
       const payload = JSON.parse(await readBody(req, 40 * 1024 * 1024) || '{}');
-      return sendJson(res, 200, await builtinGemini(payload));
+      return sendJson(res, 200, await builtinAI(payload));
     } catch (e) {
       return sendJson(res, e.status || 500, { error: e.code || 'AI_ERROR', detail: e.detail || String(e.message).slice(0, 200) });
     }
@@ -555,6 +742,7 @@ const server = http.createServer(async (req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
+probeAllCompat();
 Promise.all([checkYtdlp(), pickGeminiModel()]).then(([v]) => {
   ytdlpVersion = v;
   server.listen(PORT, '0.0.0.0', () => {
@@ -565,7 +753,8 @@ Promise.all([checkYtdlp(), pickGeminiModel()]).then(([v]) => {
     }
     console.log(v ? `\n  🔗 Link downloader: ON (yt-dlp ${v})` : `\n  🔗 Link downloader: OFF — install yt-dlp to analyze social-media links (pip install yt-dlp)`);
     if (TOKEN) console.log('  🔒 API token required');
-    console.log(GEMINI_KEY ? `  🤖 Built-in AI: ON (${geminiModel})` : '  🤖 Built-in AI: OFF — set GEMINI_API_KEY to give users AI analysis without their own key');
+    const pool = [GEMINI_KEY ? 'Gemini' : '', ...compatProviders.map(p => p.label)].filter(Boolean);
+    console.log(pool.length ? `  🤖 Built-in AI: ON (${pool.join(' → ')})` : '  🤖 Built-in AI: OFF — set GEMINI_API_KEY / NVIDIA_API_KEY / OPENROUTER_API_KEY / ZAI_API_KEY to give users AI analysis without their own key');
     console.log('');
   });
 });

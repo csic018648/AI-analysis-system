@@ -14,5 +14,12 @@ services:
       # TruthLens user get AI analysis without their own key.
       - key: GEMINI_API_KEY
         sync: false
+      # Optional free AI providers for the built-in AI pool (automatic failover):
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: ZAI_API_KEY
+        sync: false
       # Optional: add FETCH_TOKEN in the Render dashboard to require a password
       # (then enter the same value in TruthLens → Settings → Access token).
