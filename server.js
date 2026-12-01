@@ -584,6 +584,11 @@ async function builtinAI(payload) {
   for (const p of compatProviders.filter(x => x.ok === false)) order.push(p); // last resort: maybe recovered
   if (GEMINI_KEY && !geminiUsable()) order.push('gemini');
   if (!order.length) throw httpError(503, 'AI_DISABLED');
+  // Optional: ask for a specific provider first (used for diagnostics).
+  if (payload.provider) {
+    const want = payload.provider === 'gemini' ? 'gemini' : compatProviders.find(x => x.id === payload.provider);
+    if (want) { order.splice(order.indexOf(want), 1); order.unshift(want); }
+  }
   for (const p of order) {
     try {
       if (p === 'gemini') return await builtinGemini(JSON.parse(JSON.stringify(payload)));
