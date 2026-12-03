@@ -609,7 +609,11 @@ async function tryCompat(p, payload) {
     const vchat = video ? geminiToChat(payload.body, 2, 'The full video is attached as well; watch it.') : chat;
     let r = await callCompat(p, model, vchat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
     if (r.ok && video) chat = vchat;
-    if (video) p.videoOk = { ...(p.videoOk || {}), [model]: r.ok ? true : (r.status >= 400 && r.status < 500 ? false : undefined) };
+    if (video) {
+      // Only give up on video for a model after two rejections (one can be a size/content issue of that clip).
+      p.videoFails = { ...(p.videoFails || {}), [model]: r.ok ? 0 : ((p.videoFails?.[model] || 0) + (r.status >= 400 && r.status < 500 ? 1 : 0)) };
+      p.videoOk = { ...(p.videoOk || {}), [model]: r.ok ? true : (p.videoFails[model] >= 2 ? false : p.videoOk?.[model]) };
+    }
     if (video && !r.ok) p.videoErr = { ...(p.videoErr || {}), [model]: `${r.status} ${r.msg}`.slice(0, 300) };
     if (!r.ok && video && r.status >= 400 && r.status < 500) { video = null; r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 }); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
