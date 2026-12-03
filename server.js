@@ -582,7 +582,9 @@ async function tryCompat(p, payload) {
       p.model = model; p.ok = true; p.error = null;
       return { candidates: [{ content: { parts: [{ text: r.text }] }, finishReason: 'STOP' }], _truthlens: { model: `${p.label} · ${model}`, provider: p.id, nativeVideo: !!video, images: chat.content.filter(c => c.type === 'image_url').length } };
     }
-    last = { provider: p.id, model, status: r.status, msg: r.msg };
+    const err = { provider: p.id, model, status: r.status, msg: r.msg };
+    if (!last || last.status === 404) last = err; // keep the first meaningful error
+    if (r.status === 404) p.candidates = p.candidates.filter(x => x !== model); // not available for this account
     if ([401, 403].includes(r.status)) { p.ok = false; p.error = `${r.status} ${r.msg}`; break; }
   }
   throw Object.assign(new Error('compat failed'), { last });
