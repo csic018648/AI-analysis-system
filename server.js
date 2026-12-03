@@ -467,6 +467,7 @@ function maxImagesFor(p, model) {
 
 /** Convert the Gemini-style request the app sends into an OpenAI chat request. */
 function geminiToChat(body, maxImages, note) {
+  const withVideo = !!note;
   const system = (body.systemInstruction?.parts || []).map(x => x.text).filter(Boolean).join('\n');
   const parts = (body.contents?.[0]?.parts || []).filter(x => x.text != null || (x.inlineData && /^image\//.test(x.inlineData.mimeType)));
   const imgIdx = parts.map((x, i) => (x.inlineData ? i : -1)).filter(i => i >= 0);
@@ -492,7 +493,7 @@ function geminiToChat(body, maxImages, note) {
     if (next && next.inlineData && !keep.has(i + 1) && /^(Frame \d+|Motion pair)/.test(x.text)) return;
     let text = x.text;
     // Only Gemini receives the full video; tell other models they only have stills.
-    text = text.replace(/^The full original video \(with audio[^\n]*\n?/m, 'Only still frames of the video are attached (no audio, no motion). Judge from these stills.\n');
+    if (!withVideo) text = text.replace(/^The full original video \(with audio[^\n]*\n?/m, 'Only still frames of the video are attached (no audio, no motion). Judge from these stills.\n');
     content.push({ type: 'text', text });
   });
   if (imgIdx.length > keep.size) content.push({ type: 'text', text: `(${keep.size} of the ${imgIdx.length} frames are attached due to model limits.)` });
@@ -587,7 +588,10 @@ async function tryCompat(p, payload) {
     let video = null;
     const canVideo = (p.video || /omni/i.test(model)) && p.videoOk?.[model] !== false;
     if (canVideo) video = videoUrlFor(payload);
-    let r = await callCompat(p, model, chat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
+    // With the video attached, two stills are plenty (more can trip the provider's input screening).
+    const vchat = video ? geminiToChat(payload.body, 2, 'The full video is attached as well; watch it.') : chat;
+    let r = await callCompat(p, model, vchat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
+    if (r.ok && video) chat = vchat;
     if (video) p.videoOk = { ...(p.videoOk || {}), [model]: r.ok ? true : (r.status >= 400 && r.status < 500 ? false : undefined) };
     if (video && !r.ok) p.videoErr = { ...(p.videoErr || {}), [model]: `${r.status} ${r.msg}`.slice(0, 300) };
     if (!r.ok && video && r.status >= 400 && r.status < 500) { video = null; r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 }); }
