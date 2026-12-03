@@ -606,8 +606,9 @@ async function builtinAI(payload) {
   }
   for (const p of order) {
     try {
-      if (p === 'gemini') return await builtinGemini(JSON.parse(JSON.stringify(payload)));
-      return await tryCompat(p, payload);
+      const out = p === 'gemini' ? await builtinGemini(JSON.parse(JSON.stringify(payload))) : await tryCompat(p, payload);
+      if (errors.length) out._truthlens.skipped = errors.map(e => `${e.provider}${e.model ? '/' + e.model : ''}: ${e.status} ${String(e.msg).slice(0, 160)}`);
+      return out;
     } catch (e) {
       if (e.code === 'BAD_REQUEST' && p === 'gemini' && !compatProviders.length) throw e;
       errors.push(e.last || { provider: 'gemini', status: e.status === 429 ? 429 : 503, msg: `${e.code}: ${e.detail || ''}` });
