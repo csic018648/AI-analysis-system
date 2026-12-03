@@ -120,7 +120,7 @@ function choiceNote(c) {
 }
 
 function choiceCaps(c) {
-  if (c.video === true) return '🎞 ' + t('capVideo');
+  if (c.video === true) return '🎞 ' + t(c.audio ? 'capVideo' : 'capVideoNoAudio');
   if (c.video === 'maybe') return '🎞 ' + t('capVideoMaybe', { n: c.maxImages || 8 });
   return '📷 ' + t('capStills', { n: c.maxImages || 8 });
 }

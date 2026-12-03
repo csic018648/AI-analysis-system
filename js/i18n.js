@@ -196,14 +196,14 @@ const zhTW = {
   needQuestion: "請先寫下你覺得哪裡不對",
   builtinPick: "✨ TruthLens AI 使用的模型",
   choiceAuto: "🤖 自動選擇（推薦）",
-  choiceAutoDesc: "優先使用能看完整影片的 Gemini；它額度用完或忙碌時，自動改用 NVIDIA（只看截圖）。報告會寫出實際使用的模型。",
+  choiceAutoDesc: "依序使用：① Gemini（看完整影片＋聲音）→ ② NVIDIA Omni（看影片）→ ③ NVIDIA Super VL（只看截圖、細節最好）。前一個不能用才換下一個，報告會寫出實際使用的模型。",
   capVideo: "看完整影片＋聲音：能分析動作、口型、聲音與前後一致性，最適合判斷影片。",
   capVideoMaybe: "可能可以直接看影片（首次使用時測試）；若不支援，會自動改看截圖（最多 {n} 張＋動作對比圖）。",
   capStills: "只看截圖：最多 {n} 張畫面＋動作對比圖，看不到連續動作與聲音；擅長看手指、臉部、文字、物體變形等細節。",
   capLite: "輕量版：速度快、免費額度較多，但準確度較低。",
   capGeminiTop: "較強的新一代模型，準確度較高；免費帳號常常沒有額度。",
   capNvSuper: "NVIDIA 最強的開源視覺模型（1200 億參數），細節判讀能力好，免費額度穩定（每分鐘約 40 次）。",
-  capOmni: "NVIDIA 多模態輕量模型，可能支援影片輸入。",
+  capOmni: "NVIDIA 的輕量多模態模型：能直接看影片，Gemini 沒額度時的看影片備用；模型較小，細節判讀不如 Super VL。",
   capSmall: "輕量模型：速度快，準確度較低。",
   st_ok: "可用",
   st_quota: "額度用完",
@@ -216,6 +216,7 @@ const zhTW = {
   stLong_untested: "伺服器還沒測過這個模型，可以試試看。",
   stLong_error: "最近測試失敗。",
   choiceSkipped: "你選的 {m} 這次無法使用（{why}），已自動改用此模型。",
+  capVideoNoAudio: "看影片（不分析聲音）：能看到動作與前後一致性；長影片只看前 45 秒。",
 };
 
 const zhCN = {
@@ -414,14 +415,14 @@ const zhCN = {
   needQuestion: "请先写下你觉得哪里不对",
   builtinPick: "✨ TruthLens AI 使用的模型",
   choiceAuto: "🤖 自动选择（推荐）",
-  choiceAutoDesc: "优先使用能看完整视频的 Gemini；它额度用完或忙碌时，自动改用 NVIDIA（只看截图）。报告会写出实际使用的模型。",
+  choiceAutoDesc: "依次使用：① Gemini（看完整视频＋声音）→ ② NVIDIA Omni（看视频）→ ③ NVIDIA Super VL（只看截图、细节最好）。前一个不能用才换下一个，报告会写出实际使用的模型。",
   capVideo: "看完整视频＋声音：能分析动作、口型、声音与前后一致性，最适合判断视频。",
   capVideoMaybe: "可能可以直接看视频（首次使用时测试）；若不支持，会自动改看截图（最多 {n} 张＋动作对比图）。",
   capStills: "只看截图：最多 {n} 张画面＋动作对比图，看不到连续动作与声音；擅长看手指、脸部、文字、物体变形等细节。",
   capLite: "轻量版：速度快、免费额度较多，但准确度较低。",
   capGeminiTop: "较强的新一代模型，准确度较高；免费账号常常没有额度。",
   capNvSuper: "NVIDIA 最强的开源视觉模型（1200 亿参数），细节判读能力好，免费额度稳定（每分钟约 40 次）。",
-  capOmni: "NVIDIA 多模态轻量模型，可能支持视频输入。",
+  capOmni: "NVIDIA 的轻量多模态模型：能直接看视频，Gemini 没额度时的看视频备用；模型较小，细节判读不如 Super VL。",
   capSmall: "轻量模型：速度快，准确度较低。",
   st_ok: "可用",
   st_quota: "额度用完",
@@ -434,6 +435,7 @@ const zhCN = {
   stLong_untested: "服务器还没测过这个模型，可以试试看。",
   stLong_error: "最近测试失败。",
   choiceSkipped: "你选的 {m} 这次无法使用（{why}），已自动改用此模型。",
+  capVideoNoAudio: "看视频（不分析声音）：能看到动作与前后一致性；长视频只看前 45 秒。",
 };
 
 const en = {
@@ -632,14 +634,14 @@ const en = {
   needQuestion: "Write what you think is wrong first",
   builtinPick: "✨ Model used by TruthLens AI",
   choiceAuto: "🤖 Automatic (recommended)",
-  choiceAutoDesc: "Uses Gemini (watches the full video) first; when it is out of quota or busy, switches to NVIDIA (stills only). The report names the model actually used.",
+  choiceAutoDesc: "In order: ① Gemini (full video + audio) → ② NVIDIA Omni (video) → ③ NVIDIA Super VL (stills, best detail). Each is used only if the previous one fails; the report names the model actually used.",
   capVideo: "Watches the full video + audio: motion, lip-sync, voice and continuity — best for video.",
   capVideoMaybe: "May watch the video directly (tested on first use); otherwise falls back to stills (up to {n} + motion pairs).",
   capStills: "Stills only: up to {n} frames + motion pairs; cannot see continuous motion or audio. Good at fine detail (hands, faces, text, morphing objects).",
   capLite: "Lite: fast, more free quota, lower accuracy.",
   capGeminiTop: "Stronger newest-generation model; free accounts often have no quota for it.",
   capNvSuper: "NVIDIA's strongest open vision model (120B); good at detail; steady free quota (~40/min).",
-  capOmni: "NVIDIA lightweight multimodal model; may accept video.",
+  capOmni: "NVIDIA's lightweight multimodal model: watches video directly — the video fallback when Gemini has no quota; smaller, less detailed than Super VL.",
   capSmall: "Small model: fast, lower accuracy.",
   st_ok: "available",
   st_quota: "out of quota",
@@ -652,6 +654,7 @@ const en = {
   stLong_untested: "Not tested yet by the server — feel free to try.",
   stLong_error: "Recent test failed.",
   choiceSkipped: "Your choice {m} was unavailable this time ({why}); this model was used instead.",
+  capVideoNoAudio: "Watches the video (no audio analysis): sees motion and continuity; long videos: first 45 s only.",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

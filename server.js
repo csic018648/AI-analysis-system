@@ -596,6 +596,12 @@ async function smallVideo(id) {
 
 async function tryCompat(p, payload) {
   let order = [...new Set([p.model, ...p.candidates].filter(Boolean))].slice(0, 3);
+  const hasVid = (payload.fileId && files.has(payload.fileId)) || (payload.body?.contents?.[0]?.parts || []).some(x => x.inlineData && /^video\//.test(x.inlineData.mimeType));
+  if (hasVid && !(payload.provider === p.id && payload.model)) {
+    // Automatic mode with a video: prefer models that can watch it.
+    const vid = p.candidates.filter(m => (p.video || /omni/i.test(m)) && p.videoOk?.[m] !== false);
+    order = [...new Set([...vid.slice(0, 1), ...order])].slice(0, 3);
+  }
   if (payload.provider === p.id && payload.model && p.candidates.includes(payload.model)) order = [payload.model, ...order.filter(m => m !== payload.model)];
   let last = null;
   for (const model of order) {

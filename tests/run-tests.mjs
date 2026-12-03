@@ -556,7 +556,8 @@ await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from t
   assert.equal(h.ai.providers.nvidia.ok, true, JSON.stringify(h.ai.providers.nvidia));
   assert.equal(h.ai.providers.nvidia.model, 'nvidia/nemotron-3.5-super-vl-120b-a12b', JSON.stringify(h.ai.providers.nvidia.tried));
   gemCapture.allBusy = true;
-  const { ctx, page } = await newPage();
+  // Pick the stills-only model explicitly (automatic mode would prefer a video-capable one).
+  const { ctx, page } = await newPage({ settings: { ...allSettings({ selected: [] }), providers: { claude: { enabled: false }, gemini: { enabled: false }, openai: { enabled: false }, custom: { enabled: false } }, fetcherUrl: '', builtinChoice: 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b' } });
   try {
     await page.goto(URL_DL);
     await page.waitForSelector('.chip[data-id=builtin]');
@@ -584,8 +585,8 @@ await test('MODEL PICKER: list with status + abilities; choosing NVIDIA Omni sen
     assert.ok(opts[0].includes('自動選擇'), opts.join('|'));
     assert.ok(opts.some(o => /gemini-4-neon/.test(o) && /🎞/.test(o)), 'gemini listed as video');
     assert.ok(opts.some(o => /super-vl/.test(o) && /📷/.test(o) && /可用/.test(o)), 'nvidia super listed as stills + ok');
-    assert.ok(opts.some(o => /omni/.test(o) && /🎞\?/.test(o)), 'omni listed as maybe-video');
-    assert.match(await page.textContent('#builtinDesc'), /優先使用能看完整影片的 Gemini/);
+    assert.ok(opts.some(o => /omni/.test(o) && /🎞/.test(o)), 'omni listed as video-capable');
+    assert.match(await page.textContent('#builtinDesc'), /① Gemini.*② NVIDIA Omni.*③ NVIDIA Super VL/);
     await page.selectOption('#builtinSelect', 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
     assert.match(await page.textContent('#builtinDesc'), /只看截圖.*最多 12 張/);
     assert.match(await page.textContent('#builtinDesc'), /最強的開源視覺模型/);
@@ -597,6 +598,7 @@ await test('MODEL PICKER: list with status + abilities; choosing NVIDIA Omni sen
     assert.match(nvCapture.videoUrl, new RegExp(`^http://localhost:${PORT_DL}/api/file/[a-f0-9]{18}$`));
     const v = await fetch(nvCapture.videoUrl);
     assert.equal(v.status, 200, 'video URL served to the provider');
+    assert.ok(!/super-vl/.test(await page.textContent('.verdict-card .judged')));
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('truthlens.settings.v1')).builtinChoice);
     assert.equal(saved, 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     assert.deepEqual(errors, []);
