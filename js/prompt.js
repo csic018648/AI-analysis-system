@@ -80,7 +80,13 @@ export const TEXT_SCHEMA = {
 
 const LANG_NAME = { 'zh-TW': 'Traditional Chinese (Taiwan, 繁體中文)', 'zh-CN': 'Simplified Chinese (简体中文)', en: 'English' };
 
-export function mediaSystemPrompt(lang) {
+export const FOLLOWUP_SCHEMA = {
+  ...MEDIA_SCHEMA,
+  properties: { ...MEDIA_SCHEMA.properties, reply_to_user: { type: 'string', description: 'Direct answer to the user: what you checked, what you saw (or did not see) and whether your verdict changed and why.' } },
+  required: [...MEDIA_SCHEMA.required, 'reply_to_user'],
+};
+
+export function mediaSystemPrompt(lang, schema = MEDIA_SCHEMA) {
   return `You are a senior digital-media forensics analyst. Your job: decide whether a video or image is authentic camera footage, or AI-generated / AI-manipulated (text-to-video, image generators, face swap, lip-sync deepfake, AI inpainting, voice clone), and explain the decision with concrete, verifiable details a non-expert can check themselves.
 
 How to examine (go through every item that applies):
@@ -109,7 +115,30 @@ Calibration rules:
 
 Write ALL human-readable string values (title, detail, summary, limitations, verification_tips, suspected_generator) in ${LANG_NAME[lang] || 'English'}. Keep enum values exactly as specified.
 Return ONLY a JSON object that matches this JSON Schema (no markdown fences, no extra text):
-${JSON.stringify(MEDIA_SCHEMA)}`;
+${JSON.stringify(schema)}`;
+}
+
+/** Follow-up: the user disputes the verdict. Re-examine independently; never just agree. */
+export function followupUserPrompt({ previous, question, closeups, nativeVideo, kind }) {
+  const lines = [];
+  lines.push('This is a RE-EXAMINATION. Earlier analysis of the same media concluded:');
+  for (const p of previous) {
+    lines.push(`- ${p.who}: verdict=${p.verdict}, ai_probability=${p.ai_probability}. Summary: ${p.summary}`);
+    if (p.fake.length) lines.push(`  fake clues: ${p.fake.join('; ')}`);
+    if (p.real.length) lines.push(`  authentic clues: ${p.real.join('; ')}`);
+  }
+  lines.push(`\nThe user disputes this and says: """${question.slice(0, 2000)}"""`);
+  if (closeups?.length) lines.push(`\nTo check the moment(s) the user points to, ${closeups.length} extra CLOSE-UP frames were captured around those times (labels "Close-up Ck.j @ time"). Inspect them closely and compare consecutive close-ups.`);
+  if (nativeVideo) lines.push('The full original video is attached again; watch the moments the user mentions.');
+  else if (kind === 'video') lines.push('Only still frames are attached (no audio, no motion between them).');
+  lines.push(`
+Rules for this re-examination:
+- Look for exactly what the user describes. Change your verdict ONLY if you can now see concrete visual evidence of it in the attached media; cite the frame / close-up and where in it.
+- If you cannot see what the user describes, say so plainly in reply_to_user and keep your assessment — do NOT agree just because the user disagrees.
+- If the user is right, admit what you missed and update verdict, ai_probability, fake_evidence and real_evidence accordingly.
+- reply_to_user: 2-5 sentences addressed to the user.
+Return the full JSON object again (all fields), including reply_to_user.`);
+  return lines.join('\n');
 }
 
 export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFindings, pixelMetrics, frames, context, nativeVideo, metadataStrings, post, thumbnailOnly, motionPairs = 0 }) {

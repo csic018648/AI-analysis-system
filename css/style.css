@@ -333,3 +333,9 @@ dialog.lightbox img { max-width: 96vw; max-height: 88vh; display: block; border-
 .version-line { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .judged { margin-top: 8px; font-size: 13px; color: var(--muted); }
 .judged b { color: var(--text); font-weight: 700; word-break: break-all; }
+
+.followup textarea { margin-top: 4px; }
+.dialog { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
+.dialog .q { color: var(--text); }
+.dialog .a { background: var(--bg2); border-radius: 10px; padding: 8px 10px; white-space: pre-wrap; }
+.dialog hr { border: none; border-top: 1px dashed var(--line); margin: 6px 0; }

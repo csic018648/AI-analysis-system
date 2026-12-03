@@ -1,10 +1,10 @@
 import { t, setLang, getLang, applyI18n } from './i18n.js';
 import { PROVIDERS, analyzeWith, listModels, autoPickModel } from './providers.js';
 import { analyzeMetadata, detectKind } from './metadata.js';
-import { extractVideoFrames, extractImageFrames, imagesToDataUrls, fmtTime } from './media.js';
+import { extractVideoFrames, extractImageFrames, imagesToDataUrls, fmtTime, extractFramesAt } from './media.js';
 import { analyzeVideoFrames, analyzeImage } from './forensics.js';
 import {
-  MEDIA_SCHEMA, TEXT_SCHEMA, mediaSystemPrompt, mediaUserPrompt, textSystemPrompt, textUserPrompt,
+  MEDIA_SCHEMA, TEXT_SCHEMA, FOLLOWUP_SCHEMA, followupUserPrompt, mediaSystemPrompt, mediaUserPrompt, textSystemPrompt, textUserPrompt,
   normalizeMedia, normalizeText, probToVerdict, credToVerdict,
 } from './prompt.js';
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
@@ -521,6 +521,86 @@ async function run() {
   }
 }
 
+/** Times mentioned in the user's text: "0:05", "1:02.5", "5秒", "第5秒", "5s". */
+function parseTimes(text, duration) {
+  const out = [];
+  for (const m of text.matchAll(/(\d{1,2}):(\d{1,2}(?:\.\d+)?)/g)) out.push(+m[1] * 60 + +m[2]);
+  for (const m of text.matchAll(/(?:第\s*)?(\d+(?:\.\d+)?)\s*(?:秒|s\b|sec)/gi)) out.push(+m[1]);
+  const uniq = [...new Set(out.filter(x => Number.isFinite(x) && x >= 0 && (!duration || x <= duration + 1)).map(x => Math.round(x * 10) / 10))];
+  return uniq.slice(0, 2);
+}
+
+async function runFollowup(question) {
+  if (state.busy) return;
+  const rep = state.report;
+  const lr = state.lastRun;
+  if (!rep || !lr || lr.reportId !== rep.id) { toast(t('followupNoFile')); return; }
+  if (!question) { toast(t('needQuestion')); $('#followupText')?.focus(); return; }
+  const prevOk = rep.results.filter(r => r.ok);
+  const ids = [...new Set(prevOk.map(r => r.providerId))].filter(id => configuredIds().includes(id));
+  if (!ids.length) { toast(t('err_AI_DISABLED') || t('needModelForLink')); return; }
+  state.busy = true;
+  state.abort = new AbortController();
+  $('#report').hidden = true;
+  $('#progress').hidden = false;
+  $('#progress').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const stopTimer = startTimer();
+  try {
+    await wakeServer();
+    const times = lr.kind === 'video' ? parseTimes(question, lr.duration) : [];
+    resetSteps([
+      ...(times.length ? [['close', t('stepCloseups')]] : []),
+      ...ids.map(id => ['p_' + id, t('stepModel', { m: providerLabel(id) })]),
+      ['report', t('stepReport')],
+    ]);
+    let closeups = [];
+    if (times.length) {
+      step('close', 'active');
+      const at = times.flatMap(tm => [-0.8, -0.4, 0, 0.4, 0.8].map(d => tm + d));
+      const shots = await extractFramesAt(lr.file, at, { maxDim: 1280 });
+      closeups = shots.map((f, k) => ({ label: `Close-up C${Math.floor(k / 5) + 1}.${(k % 5) + 1} @ ${fmtTime(f.time)}`, dataUrl: f.dataUrl, thumb: f.thumb, time: f.time }));
+      step('close', 'done', closeups.length + '');
+    }
+    const previous = prevOk.map(r => ({ who: r.providerName, verdict: r.result.verdict, ai_probability: r.result.ai_probability, summary: r.result.summary, fake: r.result.fake_evidence.map(e => e.title), real: r.result.real_evidence.map(e => e.title) }));
+    // Close-ups first, then some of the original frames for context (models have image limits).
+    const images = closeups.length ? [...closeups, ...lr.allImages.filter(im => /^Frame/.test(im.label)).filter((_, i, a) => i % Math.ceil(a.length / 4) === 0)] : lr.allImages;
+    const system = mediaSystemPrompt(getLang(), FOLLOWUP_SCHEMA);
+    const user = followupUserPrompt({ previous, question, closeups, nativeVideo: false, kind: lr.kind });
+    const userNative = followupUserPrompt({ previous, question, closeups, nativeVideo: true, kind: lr.kind });
+    const results = await runProviders(ids, (id) => ({
+      system, user, userNative, schema: FOLLOWUP_SCHEMA, images,
+      videoFile: isNative(id) && lr.nativeGemini ? lr.file : null,
+    }), (j) => ({ ...normalizeMedia(j), reply_to_user: String(j?.reply_to_user || '') }));
+    step('report', 'active');
+    const okNew = results.filter(r => r.ok);
+    if (!okNew.length) throw Object.assign(new Error(results.map(r => `${r.providerName}: ${r.errorText}`).join('\n')), { code: 'ALL_FAILED' });
+    const consensus = mediaConsensus(okNew, lr.meta, lr.pixel);
+    const label = (c) => `${t('v_' + c.verdict)}${c.ai_probability != null ? ` ${c.ai_probability}%` : ''}`;
+    const next = {
+      ...rep,
+      results,
+      consensus,
+      frames: [...rep.frames.filter(f => !f.closeup), ...closeups.map((c, k) => ({ index: 100 + k, time: c.time, thumb: c.thumb, closeup: true }))],
+      dialog: [...(rep.dialog || []), {
+        q: question, closeups: times.map(fmtTime),
+        replies: okNew.map(r => ({ who: r.model || r.providerName, text: r.result.reply_to_user || r.result.summary })),
+        before: label(rep.consensus), after: label(consensus),
+      }],
+    };
+    step('report', 'done');
+    state.report = next;
+    showReport(next);
+    saveReport(stripForHistory(next));
+  } catch (e) {
+    if (e?.code === 'ABORTED' || e?.name === 'AbortError') toast(t('cancelled'));
+    else { console.error(e); toast(errorText(e), 6000); $('#report').hidden = false; }
+  } finally {
+    stopTimer();
+    state.busy = false;
+    $('#progress').hidden = true;
+  }
+}
+
 /** The free server sleeps when idle: wake it as a visible step (30–90 s) before analysing. */
 async function wakeServer() {
   const f = state.fetcher;
@@ -816,8 +896,11 @@ async function runMediaFile(ids) {
   step('report', 'active');
   const consensus = mediaConsensus(results, meta, pixel);
   step('report', 'done');
+  const reportId = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  // Keep what we need for a follow-up ("I think you're wrong because…") in this session.
+  state.lastRun = { reportId, ids, file, kind, allImages, nativeGemini, meta, pixel, duration: meta.facts.duration || (frames.at(-1)?.time ?? 0) + 1 };
   return {
-    id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: reportId,
     mode: 'media', kind, fileName: file.name, createdAt: Date.now(),
     consensus, results,
     local: { meta: { findings: meta.findings, metadataStrings: meta.metadataStrings, score: meta.score }, pixel, facts },
@@ -916,12 +999,15 @@ async function runTextCore(ids, { text, files = [], imgs: given, forceSearch, fi
 }
 
 function stripForHistory(rep) {
-  return JSON.parse(JSON.stringify(rep));
+  const copy = JSON.parse(JSON.stringify(rep));
+  delete copy.canFollowup;
+  return copy;
 }
 
 /* ------------------------------ Report ------------------------------ */
 
 function showReport(rep) {
+  rep.canFollowup = !!(state.lastRun && state.lastRun.reportId === rep.id && rep.mode === 'media');
   const el = $('#report');
   renderReport(el, rep, t);
   el.hidden = false;
@@ -937,6 +1023,7 @@ function onReportClick(e) {
     if (act === 'json') download(base + '.json', JSON.stringify(rep, null, 2), 'application/json');
     if (act === 'print') window.print();
     if (act === 'retry') { run(); return; }
+    if (act === 'followup') { runFollowup(($('#followupText')?.value || '').trim()); return; }
     if (act === 'share') {
       const c = rep.consensus;
       const v = t((rep.mode === 'text' ? 'tv_' : 'v_') + c.verdict);

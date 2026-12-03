@@ -101,7 +101,7 @@ await test('schemas are strict-mode compatible (all properties required, no extr
     }
     if (s.type === 'array') walk(s.items, p + '[]');
   };
-  walk(prompt.MEDIA_SCHEMA, 'media'); walk(prompt.TEXT_SCHEMA, 'text');
+  walk(prompt.MEDIA_SCHEMA, 'media'); walk(prompt.TEXT_SCHEMA, 'text'); walk(prompt.FOLLOWUP_SCHEMA, 'followup');
 });
 
 await test('link: URL extraction from shared text and platform detection', () => {
@@ -269,6 +269,11 @@ async function mockProviders(page, { openaiStatus = 200 } = {}) {
     const body = req.postDataJSON();
     capture.claude = { headers: req.headers(), body };
     const isText = body.system.includes('fact-checker');
+    const lastText = body.messages[0].content.at(-1).text || '';
+    if (lastText.includes('RE-EXAMINATION')) {
+      capture.claudeFollowup = body;
+      return route.fulfill({ json: { id: 'msg_2', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ ...MEDIA_FAKE, ai_probability: 95, reply_to_user: '我在特寫 C1.3 看到背景圖案確實在變形，你是對的。' }) }], usage: { input_tokens: 1, output_tokens: 1 } } });
+    }
     await new Promise(r => setTimeout(r, 300));
     return route.fulfill({ json: { id: 'msg_1', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(isText ? TEXT_RESULT : MEDIA_FAKE) }], usage: { input_tokens: 1, output_tokens: 1 } } });
   });
@@ -351,6 +356,29 @@ await test('video on mobile (iPhone 13 emulation): Claude only', async () => {
   await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
   assert.equal(await page.locator('.model-card').count(), 1);
   await page.screenshot({ path: path.join(OUT, 'mobile-video-report.png'), fullPage: true });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+await test('follow-up: user disputes with a time → close-ups captured, AI re-checks and replies', async () => {
+  const { ctx, page, errors } = await newPage({ settings: allSettings({ selected: ['claude'] }) });
+  await mockProviders(page);
+  await page.goto(URL0);
+  await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
+  await page.click('#runBtn');
+  await page.waitForSelector('#report:not([hidden]) #followupText', { timeout: 60000 });
+  await page.fill('#followupText', '0:02 背景圖案在變形，你沒看到嗎？');
+  await page.click('[data-act=followup]');
+  await page.waitForSelector('#report:not([hidden]) .dialog', { timeout: 60000 });
+  assert.match(await page.textContent('.dialog'), /特寫 C1\.3 看到背景圖案/);
+  assert.match(await page.textContent('.dialog'), /已擷取特寫：0:02/);
+  const fb = capture.claudeFollowup;
+  const texts = fb.messages[0].content.filter(c => c.type === 'text').map(c => c.text);
+  assert.equal(texts.filter(x => /^Close-up C1\.\d @/.test(x)).length, 5, 'five close-ups around 0:02');
+  assert.match(texts.at(-1), /do NOT agree just because the user disagrees/);
+  assert.ok(fb.output_config.format.schema.required.includes('reply_to_user'));
+  assert.match(await page.textContent('.verdict-label'), /AI 生成/);
+  await page.screenshot({ path: path.join(OUT, 'desktop-followup.png'), fullPage: true });
   assert.deepEqual(errors, []);
   await ctx.close();
 });

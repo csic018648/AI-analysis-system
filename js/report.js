@@ -121,6 +121,12 @@ export function renderReport(el, rep, t) {
     <div class="summary">${c.summaries.map(s => `<p>${s.who ? `<b>${esc(s.who)}：</b>` : ''}${esc(s.text)}</p>`).join('')}</div>
   </div>`;
 
+  if (rep.dialog?.length) {
+    html += `<div class="section-title">💬 ${esc(t('dialogTitle'))}</div><div class="dialog">${rep.dialog.map(d => `
+      <div class="q">🙋 <b>${esc(t('youSaid'))}</b> ${esc(d.q)}${d.closeups?.length ? `<div class="small muted">🔍 ${esc(t('closeupsAt', { t: d.closeups.join('、') }))}</div>` : ''}</div>
+      ${d.replies.map(r => `<div class="a">🤖 <b>${esc(r.who)}：</b>${esc(r.text)}</div>`).join('')}
+      <div class="small muted">${esc(t('verdictChange', { a: d.before, b: d.after }))}</div>`).join('<hr/>')}</div>`;
+  }
   if (rep.notice) {
     const nk = { noVideo: 'noticeNoVideo', noVideoBasic: 'noticeNoVideoBasic', coverOnly: 'noticeCoverOnly', thumbOnly: 'noticeThumbOnly' }[rep.notice.type] || 'noticeThumbOnly';
     html += `<div class="notice">⚠️ ${esc(t(nk))}${rep.notice.reason ? `<div class="small muted" style="margin-top:4px">${esc(rep.notice.reason)}</div>` : ''}</div>`;
@@ -175,6 +181,14 @@ export function renderReport(el, rep, t) {
   if (tips.length) html += `<div class="section-title">🧭 ${esc(t('nextSteps'))}</div>${listHtml(tips)}`;
   if (lim.length) html += `<div class="section-title">📌 ${esc(t('limitations'))}</div>${listHtml(lim)}`;
 
+  if (rep.canFollowup && ok.length) {
+    html += `<div class="card followup"><div class="section-title" style="margin-top:0">🤔 ${esc(t('followupTitle'))}</div>
+      <p class="small muted">${esc(t('followupHint'))}</p>
+      <textarea id="followupText" rows="3" placeholder="${esc(t('followupPlaceholder'))}"></textarea>
+      <button class="btn primary" data-act="followup" style="margin-top:8px">🔁 ${esc(t('followupBtn'))}</button></div>`;
+  } else if (rep.mode === 'media' && ok.length) {
+    html += `<p class="small muted">💬 ${esc(t('followupNoFile'))}</p>`;
+  }
   html += `<div class="export-row">
     <button class="btn small" data-act="md">⬇️ ${esc(t('exportMd'))}</button>
     <button class="btn small" data-act="json">⬇️ JSON</button>

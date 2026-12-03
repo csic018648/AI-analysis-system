@@ -114,6 +114,21 @@ export async function extractVideoFrames(file, { count = 12, maxDim = 1024, onPr
   return { frames, pairs, duration, width: v.videoWidth, height: v.videoHeight };
 }
 
+/** Grab frames at the given times (used for close-ups around a moment the user points to). */
+export async function extractFramesAt(file, times, { maxDim = 1280 } = {}) {
+  const meta = await loadVideo(file);
+  const v = meta.video;
+  const out = [];
+  for (const t of times) {
+    const tt = Math.max(0, Math.min(meta.duration - 0.05, t));
+    await seek(v, tt);
+    const c = canvasFrom(v, v.videoWidth, v.videoHeight, maxDim);
+    out.push({ time: v.currentTime, dataUrl: c.toDataURL('image/jpeg', 0.9), thumb: canvasFrom(c, c.width, c.height, 480).toDataURL('image/jpeg', 0.72) });
+  }
+  URL.revokeObjectURL(meta.url);
+  return out;
+}
+
 function meanLuma(img) {
   const d = img.data; let s = 0, n = 0;
   for (let i = 0; i < d.length; i += 16) { s += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; n++; }

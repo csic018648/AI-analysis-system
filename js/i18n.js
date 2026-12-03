@@ -183,6 +183,17 @@ const zhTW = {
   judgedBy: "判斷模型：",
   sawVideo: "看了完整影片＋聲音",
   sawStills: "只看了 {n} 張截圖（看不到動作與聲音）",
+  followupTitle: "覺得判斷錯了？告訴 AI 哪裡不對",
+  followupHint: "寫出你看到的具體問題和時間點（例如「0:05 手指變成 6 根」），App 會在那附近擷取高解析度特寫，請 AI 獨立重新檢查。AI 只會在真的看到時才改變判斷。",
+  followupPlaceholder: "例如：0:05 他的手指變成 6 根；背景招牌的字一直在變…",
+  followupBtn: "請 AI 重新檢查",
+  followupNoFile: "若要質疑判斷，請重新分析一次這支影片（歷史紀錄中沒有保留影片檔）。",
+  dialogTitle: "你的質疑與 AI 的回覆",
+  youSaid: "你：",
+  closeupsAt: "已擷取特寫：{t}",
+  verdictChange: "判斷：{a} → {b}",
+  stepCloseups: "擷取你指出時間點的特寫畫面",
+  needQuestion: "請先寫下你覺得哪裡不對",
 };
 
 const zhCN = {
@@ -368,6 +379,17 @@ const zhCN = {
   judgedBy: "判断模型：",
   sawVideo: "看了完整视频＋声音",
   sawStills: "只看了 {n} 张截图（看不到动作与声音）",
+  followupTitle: "觉得判断错了？告诉 AI 哪里不对",
+  followupHint: "写出你看到的具体问题和时间点（例如「0:05 手指变成 6 根」），App 会在附近截取高清特写，请 AI 独立重新检查。AI 只会在真的看到时才改变判断。",
+  followupPlaceholder: "例如：0:05 他的手指变成 6 根；背景招牌的字一直在变…",
+  followupBtn: "请 AI 重新检查",
+  followupNoFile: "若要质疑判断，请重新分析一次这个视频（历史记录中没有保留视频文件）。",
+  dialogTitle: "你的质疑与 AI 的回复",
+  youSaid: "你：",
+  closeupsAt: "已截取特写：{t}",
+  verdictChange: "判断：{a} → {b}",
+  stepCloseups: "截取你指出时间点的特写画面",
+  needQuestion: "请先写下你觉得哪里不对",
 };
 
 const en = {
@@ -553,6 +575,17 @@ const en = {
   judgedBy: "Judged by:",
   sawVideo: "watched the full video + audio",
   sawStills: "saw only {n} still images (no motion or audio)",
+  followupTitle: "Think it got it wrong? Tell the AI what to look at",
+  followupHint: "Describe the concrete problem and the time (e.g. \"0:05 the hand has six fingers\"). The app grabs high-resolution close-ups around that moment and asks the AI to re-examine independently — it only changes its verdict if it actually sees it.",
+  followupPlaceholder: "e.g. at 0:05 his hand has six fingers; the sign in the background keeps changing…",
+  followupBtn: "Ask the AI to re-check",
+  followupNoFile: "To dispute the verdict, analyze this video again (history does not keep the video file).",
+  dialogTitle: "Your challenge and the AI's reply",
+  youSaid: "You:",
+  closeupsAt: "Close-ups captured at: {t}",
+  verdictChange: "Verdict: {a} → {b}",
+  stepCloseups: "Capturing close-ups at the times you mentioned",
+  needQuestion: "Write what you think is wrong first",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };
