@@ -589,6 +589,7 @@ async function tryCompat(p, payload) {
     if (canVideo) video = videoUrlFor(payload);
     let r = await callCompat(p, model, chat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
     if (video) p.videoOk = { ...(p.videoOk || {}), [model]: r.ok ? true : (r.status >= 400 && r.status < 500 ? false : undefined) };
+    if (video && !r.ok) p.videoErr = { ...(p.videoErr || {}), [model]: `${r.status} ${r.msg}`.slice(0, 300) };
     if (!r.ok && video && r.status >= 400 && r.status < 500) { video = null; r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 }); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
     // Too many images for this model: halve until it accepts (remembered per model).
@@ -667,7 +668,7 @@ function aiChoices() {
       const tr = p.tried[m];
       const st = m === p.model && p.ok ? 'ok' : statusOf(tr);
       if (st === 'unavailable') continue;
-      out.push({ provider: p.id, model: m, label: `${p.label} · ${m}`, video: p.videoOk?.[m] === true ? true : ((p.video || /omni/i.test(m)) && p.videoOk?.[m] !== false ? 'maybe' : false), audio: false, status: st, maxImages: p.imgLimit?.[m] || Math.max(maxImagesFor(p, m), p.maxImagesTry || 0) });
+      out.push({ provider: p.id, model: m, label: `${p.label} · ${m}`, videoErr: p.videoErr?.[m], video: p.videoOk?.[m] === true ? true : ((p.video || /omni/i.test(m)) && p.videoOk?.[m] !== false ? 'maybe' : false), audio: false, status: st, maxImages: p.imgLimit?.[m] || Math.max(maxImagesFor(p, m), p.maxImagesTry || 0) });
     }
   }
   return out;
