@@ -555,7 +555,7 @@ async function runProviders(ids, buildReq, normalize) {
       step('p_' + id, 'done', `${(out.ms / 1000).toFixed(1)}s`);
       let note = '';
       if (out.note) note = t('nativeFallbackNote');
-      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, sources: out.sources || [], note };
+      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, imagesUsed: out.imagesUsed ?? (req.images || []).length, sources: out.sources || [], note };
     } catch (e) {
       if (e?.code === 'ABORTED') throw e;
       step('p_' + id, 'fail', e.code || '');
@@ -789,23 +789,25 @@ async function runMediaFile(ids) {
     kind, fileName: file.name, facts, metaFindings: meta.findings, pixelFindings: pixel.findings, pixelMetrics: pixel.metrics,
     frames, context: ctx, metadataStrings: meta.metadataStrings, post: postInfoForPrompt(), thumbnailOnly: !!state.link?.coverOnly,
   };
+  // Motion pairs (two frames 1/15 s apart) let still-image models see temporal "texture boiling" / morphing.
+  const motion = kind === 'video' ? pairs.slice(0, 2).filter(p => p.aUrl).flatMap((p, k) => [
+    { label: `Motion pair M${k + 1}-A @ ${fmtTime(p.t)}`, dataUrl: p.aUrl },
+    { label: `Motion pair M${k + 1}-B @ ${fmtTime(p.t + 1 / 15)} (1/15 s later)`, dataUrl: p.bUrl },
+  ]) : [];
+  const allImages = [...images, ...motion];
   const system = mediaSystemPrompt(getLang());
-  const user = mediaUserPrompt({ ...base, nativeVideo: false });
-  const userNative = mediaUserPrompt({ ...base, nativeVideo: true });
-  // The built-in AI already watches the whole video: send only a few stills to save the shared quota.
-  // (6 stills: enough for the free fallback providers that cannot watch video.)
-  const pickIdx = images.length > 6 ? [0, 1, 2, 3, 4, 5].map(k => Math.round(k * (images.length - 1) / 5)) : images.map((_, k) => k);
-  const fewImages = pickIdx.map(k => images[k]);
-  const userNativeFew = mediaUserPrompt({ ...base, frames: pickIdx.map(k => frames[k]), nativeVideo: true });
+  const user = mediaUserPrompt({ ...base, nativeVideo: false, motionPairs: motion.length / 2 });
+  const userNative = mediaUserPrompt({ ...base, nativeVideo: true, motionPairs: motion.length / 2 });
 
   const results = await runProviders(ids, (id) => {
     const supportsSearch = PROVIDERS[id].search && settings.search;
     if (!images.length && !(isNative(id) && nativeGemini)) throw Object.assign(new Error('no frames'), { code: 'DECODE' });
     if (id === 'builtin' && nativeGemini && kind === 'video') {
-      return { system, user, userNative: userNativeFew, schema: MEDIA_SCHEMA, images: fewImages, videoFile: file, search: supportsSearch };
+      // All stills go to the server: models that can't watch the video use them; the server trims them for Gemini.
+      return { system, user, userNative, schema: MEDIA_SCHEMA, images: allImages, videoFile: file, search: supportsSearch };
     }
     return {
-      system, user, userNative, schema: MEDIA_SCHEMA, images,
+      system, user, userNative, schema: MEDIA_SCHEMA, images: allImages,
       videoFile: isNative(id) && nativeGemini ? file : null,
       search: supportsSearch,
     };

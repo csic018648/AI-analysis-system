@@ -320,7 +320,7 @@ await test('video: 3 providers in parallel, one failing, report with evidence bo
   assert.equal(c.body.output_config.format.type, 'json_schema');
   assert.equal(c.body.fallbacks, 'default');
   assert.equal(c.body.model, 'claude-opus-5-5');
-  assert.equal(c.body.messages[0].content.filter(x => x.type === 'image').length, 8);
+  assert.equal(c.body.messages[0].content.filter(x => x.type === 'image').length, 12, '8 frames + 2 motion pairs');
   assert.equal(c.body.temperature, undefined);
   const g = capture.gemini;
   assert.equal(g.headers['x-goog-api-key'], 'AIza-test');
@@ -498,6 +498,8 @@ await test('BUILT-IN AI: user without any key gets real AI analysis of a shared 
   assert.match(gemCapture.url, /gemini-4-neon:generateContent/);
   const parts = gemCapture.body.contents[0].parts;
   assert.ok(parts[0].inlineData?.mimeType === 'video/mp4', 'server attached the downloaded video');
+  assert.ok(!parts.some(p => /^Motion pair/.test(p.text || '')), 'motion pairs trimmed for Gemini (it has the video)');
+  assert.match(await page.textContent('.verdict-card .judged'), /判斷模型：.*gemini-4-neon.*看了完整影片/);
   assert.equal(parts.filter(p => p.inlineData?.mimeType === 'image/jpeg').length, 6, 'only 6 stills alongside the full video (saves quota)');
   assert.equal(gemCapture.body.generationConfig.mediaResolution, 'MEDIA_RESOLUTION_LOW');
   assert.ok(await page.locator('.model-card .pill', { hasText: /完整影片/ }).count() === 1);
@@ -534,6 +536,8 @@ await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from t
     const content = nvCapture.body.messages.at(-1).content;
     assert.ok(content.filter(c => c.type === 'image_url').length >= 4, 'frames sent');
     assert.ok(content.some(c => c.type === 'text' && /Only still frames/.test(c.text)), 'told it has stills only');
+    assert.ok(content.some(c => c.type === 'text' && /^Motion pair M1-A/.test(c.text)), 'motion pairs sent');
+    assert.match(await page.textContent('.verdict-card .judged'), /判斷模型：.*NVIDIA.*只看了 \d+ 張截圖/);
     assert.equal(nvCapture.body.messages[0].role, 'system');
   } finally { gemCapture.allBusy = false; await ctx.close(); }
 });

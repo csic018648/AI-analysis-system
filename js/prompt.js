@@ -101,6 +101,8 @@ Calibration rules:
 - Be specific: say which frame number, where in the frame (e.g. "left hand of the woman in red, lower-left"), and what is wrong. Give a box [x, y, w, h] (normalized 0-1) when you can localize it; otherwise [].
 - Only list evidence you actually observe in the provided frames/video. Never invent details.
 - If evidence is mixed or weak, say "uncertain" with a probability near 50 rather than guessing.
+- Modern generators (Veo, Sora, Kling, Wan, Seedance, Hailuo, Runway…) produce photorealistic video. The ABSENCE of obvious glitches is NOT evidence of authenticity. Only give a low ai_probability when you see POSITIVE signs of real capture (natural sensor noise and compression, consistent fine text, imperfect handheld motion, verifiable context). Viral, surprising, cute, dramatic or "too perfect" clips with no provenance deserve extra scrutiny.
+- Typical tells in 2025-2026 AI video: plastic or airbrushed skin, eyes/teeth that change between frames, fingers/hands merging with objects, objects that morph during interaction (eating, pouring, cutting, holding), background people or text that warp, lighting that is too clean and cinematic, perfectly smooth camera moves, animals with uncanny anatomy or behaviour, physics that is slightly "floaty". Check every one of these.
 - ai_probability guidance: 85-100 clear generation/manipulation artifacts; 60-84 several moderate signs; 40-59 inconclusive; 15-39 mostly authentic signs; 0-14 strong authenticity evidence.
 - Always also list what supports authenticity (real_evidence) — even for fake media, if any.
 - verification_tips: practical steps (reverse image search, find original uploader, check official news sources, contentcredentials.org/verify, look at specific moments again).
@@ -110,7 +112,7 @@ Return ONLY a JSON object that matches this JSON Schema (no markdown fences, no 
 ${JSON.stringify(MEDIA_SCHEMA)}`;
 }
 
-export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFindings, pixelMetrics, frames, context, nativeVideo, metadataStrings, post, thumbnailOnly }) {
+export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFindings, pixelMetrics, frames, context, nativeVideo, metadataStrings, post, thumbnailOnly, motionPairs = 0 }) {
   const lines = [];
   lines.push(`Media type: ${kind}${fileName ? ` — file name: "${fileName}"` : ''}`);
   if (nativeVideo) lines.push('The full original video (with audio, if present) is attached. Watch all of it. Also analyze the audio track: voice naturalness, lip-sync, room acoustics, background noise consistency. Use timestamps from the video in "timestamp"; frame_index may refer to the attached still frames if any, else -1.');
@@ -125,6 +127,7 @@ export function mediaUserPrompt({ kind, fileName, facts, metaFindings, pixelFind
     if (kind === 'video') lines.push(`${frames.length} still frames from the video are attached; each is preceded by its label "Frame N @ time". Use these frame numbers in frame_index.`);
     else lines.push('The image is attached (Frame 1 = full image; Frame 2, if present, = a native-resolution center crop for fine detail).');
   }
+  if (motionPairs) lines.push(`Also attached: ${motionPairs} MOTION PAIR(S) — two frames only 1/15 s apart from the same moment (labels "Motion pair Mk-A" / "Mk-B"). Compare each pair closely: in real footage only position/motion blur changes; in AI video textures, faces, hands, hair, text or background details often change shape, swim, melt or flicker between the two. Report such differences as temporal_consistency evidence (use frame_index -1 and mention the pair).`);
   lines.push('\nLocally extracted technical facts:');
   lines.push(JSON.stringify(facts));
   if (metaFindings?.length) {

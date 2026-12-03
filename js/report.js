@@ -72,7 +72,7 @@ function modelCards(results, mode, t) {
     const val = mode === 'text' ? r.result.credibility : r.result.ai_probability;
     const cls = verdictClass(mode, v);
     const color = cls === 'ai' ? 'var(--ai)' : cls === 'real' ? 'var(--real)' : 'var(--warn)';
-    const extras = [r.nativeVideo ? `<span class="pill">🎞 ${esc(t('nativeVideoUsed'))}</span>` : '', r.ms ? `<span class="pill">${(r.ms / 1000).toFixed(1)}s</span>` : ''].join('');
+    const extras = [r.nativeVideo ? `<span class="pill">🎞 ${esc(t('nativeVideoUsed'))}</span>` : (mode === 'text' ? '' : `<span class="pill warn">📷 ${esc(t('sawStills', { n: r.imagesUsed ?? '?' }))}</span>`), r.ms ? `<span class="pill">${(r.ms / 1000).toFixed(1)}s</span>` : ''].join('');
     return `<div class="model-card"><div class="mh"><span class="mn">${esc(r.providerName)}</span><span class="pill ${cls}">${esc(t((mode === 'text' ? 'tv_' : 'v_') + v))}</span></div>
       <div class="mm">${esc(r.model)}</div>
       <div class="bar"><i style="width:${val}%;background:${color}"></i></div>
@@ -110,12 +110,14 @@ export function renderReport(el, rep, t) {
     mode === 'text' && ok.length ? `<span class="pill">${esc(t('aiWritten'))}: ${c.ai_written_probability}%</span>` : '',
     c.metaOverride ? `<span class="pill ai">${esc(t('metaOverride'))}</span>` : '',
   ].join('');
+  // Who judged, and what did it actually see?
+  const judged = ok.map(r => `<div class="judged">🤖 ${esc(t('judgedBy'))} <b>${esc(r.model || r.providerName)}</b>${mode === 'text' ? '' : ` · ${esc(r.nativeVideo ? t('sawVideo') : t('sawStills', { n: r.imagesUsed ?? '?' }))}`}</div>`).join('');
 
   let html = `<div class="verdict-card ${cls}">
     <div class="verdict-top">${gauge(val, cls, gLabel)}
       <div class="verdict-text"><div class="muted small">${esc(t('verdictTitle'))}</div>
       <div class="verdict-label">${esc(t((mode === 'text' ? 'tv_' : 'v_') + c.verdict))}</div>
-      <div class="verdict-meta">${pills}</div></div></div>
+      <div class="verdict-meta">${pills}</div>${judged}</div></div>
     <div class="summary">${c.summaries.map(s => `<p>${s.who ? `<b>${esc(s.who)}：</b>` : ''}${esc(s.text)}</p>`).join('')}</div>
   </div>`;
 

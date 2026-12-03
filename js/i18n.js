@@ -180,6 +180,9 @@ const zhTW = {
   updateNow: "立即更新",
   stepWake: "喚醒分析伺服器",
   stepWakeHint: "免費主機閒置後會休眠，第一次約需 30～60 秒，請稍候…",
+  judgedBy: "判斷模型：",
+  sawVideo: "看了完整影片＋聲音",
+  sawStills: "只看了 {n} 張截圖（看不到動作與聲音）",
 };
 
 const zhCN = {
@@ -362,6 +365,9 @@ const zhCN = {
   updateNow: "立即更新",
   stepWake: "唤醒分析服务器",
   stepWakeHint: "免费主机闲置后会休眠，第一次约需 30～60 秒，请稍候…",
+  judgedBy: "判断模型：",
+  sawVideo: "看了完整视频＋声音",
+  sawStills: "只看了 {n} 张截图（看不到动作与声音）",
 };
 
 const en = {
@@ -544,6 +550,9 @@ const en = {
   updateNow: "Update now",
   stepWake: "Waking the analysis server",
   stepWakeHint: "the free host sleeps when idle; the first request takes ~30–60 s…",
+  judgedBy: "Judged by:",
+  sawVideo: "watched the full video + audio",
+  sawStills: "saw only {n} still images (no motion or audio)",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

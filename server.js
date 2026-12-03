@@ -417,7 +417,7 @@ const PROBE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAA
 
 const COMPAT_DEFS = [
   { id: 'zai', label: 'Z.ai GLM', env: 'ZAI_API_KEY', base: 'https://api.z.ai/api/paas/v4', models: ['glm-4.6v-flash'], discover: false, video: true, maxImages: 10 },
-  { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true,
+  { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true, maxImagesTry: 16,
     want: /(vl|vision|omni|llava|multimodal|gemma-3|llama-4)/i, avoid: /(embed|retriev|rerank|ocr|parse|guard|safety|reward|clip|nv-dino|grounding|cosmos)/i,
     prefer: [/nemotron.*super.*vl/i, /nemotron.*(vl|omni)/i, /qwen.*vl/i, /llama-4-maverick/i, /llama-4-scout/i, /gemma-3-27b/i, /llama-3\.2-90b-vision/i, /mistral.*(small|medium)/i], maxImages: 8 },
   { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY', base: 'https://openrouter.ai/api/v1', discover: true, freeOnly: true,
@@ -470,9 +470,16 @@ function geminiToChat(body, maxImages, note) {
   const system = (body.systemInstruction?.parts || []).map(x => x.text).filter(Boolean).join('\n');
   const parts = (body.contents?.[0]?.parts || []).filter(x => x.text != null || (x.inlineData && /^image\//.test(x.inlineData.mimeType)));
   const imgIdx = parts.map((x, i) => (x.inlineData ? i : -1)).filter(i => i >= 0);
+  const isMotion = (i) => /^Motion pair/.test(parts[i - 1]?.text || '');
   let keep = new Set(imgIdx);
   if (imgIdx.length > maxImages) {
-    keep = new Set(Array.from({ length: maxImages }, (_, k) => imgIdx[Math.round(k * (imgIdx.length - 1) / Math.max(1, maxImages - 1))]));
+    // Keep motion pairs whole (they only make sense together), then spread the remaining budget over the frames.
+    const motion = imgIdx.filter(isMotion);
+    const motionKept = maxImages >= 6 ? motion.slice(0, Math.min(motion.length, 4)) : [];
+    const frames = imgIdx.filter(i => !isMotion(i));
+    const budget = Math.max(1, maxImages - motionKept.length);
+    const framesKept = frames.length > budget ? Array.from({ length: budget }, (_, k) => frames[Math.round(k * (frames.length - 1) / Math.max(1, budget - 1))]) : frames;
+    keep = new Set([...framesKept, ...motionKept]);
   }
   const content = [];
   parts.forEach((x, i) => {
@@ -482,7 +489,7 @@ function geminiToChat(body, maxImages, note) {
     }
     // Drop the "Frame N @ t" label of a dropped frame.
     const next = parts[i + 1];
-    if (next && next.inlineData && !keep.has(i + 1) && /^Frame \d+/.test(x.text)) return;
+    if (next && next.inlineData && !keep.has(i + 1) && /^(Frame \d+|Motion pair)/.test(x.text)) return;
     let text = x.text;
     // Only Gemini receives the full video; tell other models they only have stills.
     text = text.replace(/^The full original video \(with audio[^\n]*\n?/m, 'Only still frames of the video are attached (no audio, no motion). Judge from these stills.\n');
@@ -555,7 +562,8 @@ async function tryCompat(p, payload) {
   const order = [...new Set([p.model, ...p.candidates].filter(Boolean))].slice(0, 3);
   let last = null;
   for (const model of order) {
-    const chat = geminiToChat(payload.body, maxImagesFor(p, model));
+    let maxImg = p.imgLimit?.[model] || Math.max(maxImagesFor(p, model), p.maxImagesTry || 0);
+    let chat = geminiToChat(payload.body, maxImg);
     let video = null;
     if (p.video && payload.fileId && files.has(payload.fileId) && process.env.RENDER_EXTERNAL_URL && /^video\//.test(files.get(payload.fileId).mime)) {
       video = `${process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '')}/api/file/${payload.fileId}`;
@@ -563,9 +571,16 @@ async function tryCompat(p, payload) {
     let r = await callCompat(p, model, chat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
     if (!r.ok && video && r.status === 400) { video = null; r = await callCompat(p, model, chat); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
+    // Too many images for this model: halve until it accepts (remembered per model).
+    while (!r.ok && [400, 413, 422].includes(r.status) && /image|too (many|large)|limit|exceed|payload/i.test(r.msg) && maxImg > 1) {
+      maxImg = Math.max(1, Math.floor(maxImg / 2));
+      p.imgLimit = { ...(p.imgLimit || {}), [model]: maxImg };
+      chat = geminiToChat(payload.body, maxImg);
+      r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
+    }
     if (r.ok) {
       p.model = model; p.ok = true; p.error = null;
-      return { candidates: [{ content: { parts: [{ text: r.text }] }, finishReason: 'STOP' }], _truthlens: { model: `${p.label} · ${model}`, provider: p.id, nativeVideo: !!video } };
+      return { candidates: [{ content: { parts: [{ text: r.text }] }, finishReason: 'STOP' }], _truthlens: { model: `${p.label} · ${model}`, provider: p.id, nativeVideo: !!video, images: chat.content.filter(c => c.type === 'image_url').length } };
     }
     last = { provider: p.id, model, status: r.status, msg: r.msg };
     if ([401, 403].includes(r.status)) { p.ok = false; p.error = `${r.status} ${r.msg}`; break; }
@@ -611,6 +626,17 @@ function aiStatus() {
   return { firstOk, providers, available: Object.values(providers).some(x => x.ok !== false) };
 }
 
+/** Keep at most `max` evenly spaced still frames (and drop motion pairs): Gemini already watches the video. */
+function trimStills(parts, max) {
+  const isImg = (x) => x.inlineData && /^image\//.test(x.inlineData.mimeType);
+  const labelOf = (i) => (parts[i - 1] && parts[i - 1].text != null ? parts[i - 1].text : '');
+  const frameIdx = parts.map((x, i) => (isImg(x) && /^Frame \d+/.test(labelOf(i)) ? i : -1)).filter(i => i >= 0);
+  const keep = new Set(frameIdx.length > max ? Array.from({ length: max }, (_, k) => frameIdx[Math.round(k * (frameIdx.length - 1) / (max - 1))]) : frameIdx);
+  const drop = new Set();
+  parts.forEach((x, i) => { if (isImg(x) && !keep.has(i)) { drop.add(i); if (parts[i - 1] && parts[i - 1].text != null && /^(Frame|Motion pair)/.test(parts[i - 1].text)) drop.add(i - 1); } });
+  return parts.filter((_, i) => !drop.has(i));
+}
+
 /** Forward a Gemini generateContent body with the server's key. Optionally attaches a downloaded file. */
 async function builtinGemini(payload) {
   const body = payload.body;
@@ -622,14 +648,17 @@ async function builtinGemini(payload) {
   // Low media resolution uses ~1/4 of the tokens per video frame / image; enough to spot generation artifacts.
   if (!lowResUnsupported && !clean.generationConfig.mediaResolution) clean.generationConfig.mediaResolution = 'MEDIA_RESOLUTION_LOW';
   let nativeVideo = false;
-  if (payload.fileId && files.has(payload.fileId)) {
+  // The app may already have attached the video (local uploads) or a YouTube URL.
+  const hasVideo = (clean.contents[0].parts || []).some(x => (x.inlineData && /^video\//.test(x.inlineData.mimeType)) || x.fileData);
+  if (hasVideo) { nativeVideo = true; clean.contents[0].parts = trimStills(clean.contents[0].parts, 6); }
+  if (!hasVideo && payload.fileId && files.has(payload.fileId)) {
     const f = files.get(payload.fileId);
     if (/^video\//.test(f.mime)) {
       try {
         const part = f.size <= 14 * 1024 * 1024
           ? { inlineData: { mimeType: f.mime, data: fs.readFileSync(f.path).toString('base64') } }
           : await geminiUploadFile(f);
-        clean.contents[0].parts = [part, ...(clean.contents[0].parts || [])];
+        clean.contents[0].parts = [part, ...trimStills(clean.contents[0].parts || [], 6)];
         nativeVideo = true;
       } catch { /* frames only */ }
     }
@@ -655,7 +684,7 @@ async function builtinGemini(payload) {
       if (r.ok) {
         modelHealth[model] = { ...(modelHealth[model] || {}), ok: true, at: new Date().toISOString(), error: undefined };
         if (model !== geminiModel) { geminiCandidates = [geminiModel, ...geminiCandidates].filter(x => x !== model); geminiModel = model; }
-        j._truthlens = { model, nativeVideo };
+        j._truthlens = { model, nativeVideo, images: (clean.contents[0].parts || []).filter(x => x.inlineData && /^image\//.test(x.inlineData.mimeType)).length };
         return j;
       }
       const msg = (j?.error?.message || '').slice(0, 200);

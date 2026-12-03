@@ -97,10 +97,14 @@ export async function extractVideoFrames(file, { count = 12, maxDim = 1024, onPr
   const pairAt = [0.3, 0.55, 0.8].map(x => x * duration).filter(t => t + 0.1 < duration);
   for (const t0 of pairAt) {
     await seek(v, t0);
-    const a = smallData(canvasFrom(v, v.videoWidth, v.videoHeight, 512), 256);
+    const ca = canvasFrom(v, v.videoWidth, v.videoHeight, Math.min(maxDim, 768));
+    const a = smallData(ca, 256);
+    const aUrl = ca.toDataURL('image/jpeg', 0.85);
     await seek(v, t0 + 1 / 15);
-    const b = smallData(canvasFrom(v, v.videoWidth, v.videoHeight, 512), 256);
-    pairs.push({ t: t0, a, b });
+    const cb = canvasFrom(v, v.videoWidth, v.videoHeight, Math.min(maxDim, 768));
+    const b = smallData(cb, 256);
+    const bUrl = cb.toDataURL('image/jpeg', 0.85);
+    pairs.push({ t: t0, a, b, aUrl, bUrl });
     onProgress && onProgress((times.length + pairs.length) / (times.length + 3));
   }
   // Detect all-black frames (decoder failure on some browsers).

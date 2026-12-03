@@ -304,8 +304,8 @@ async function callGemini(cfg, req, signal) {
   const sources = (cand.groundingMetadata?.groundingChunks || []).map(c => c.web?.uri).filter(Boolean);
   const parsed = parseFromTexts(texts);
   const meta = data._truthlens || {};
-  if (proxy && proxy.fileId && !meta.nativeVideo) usedNative = false;
-  return { json: parsed, model: meta.model || model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote };
+  if (proxy && meta.nativeVideo !== undefined) usedNative = !!meta.nativeVideo; // the server knows what the model saw
+  return { json: parsed, model: meta.model || model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote, imagesUsed: meta.images };
 }
 
 /* ------------------------------ OpenAI & compatible ------------------------------ */
