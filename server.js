@@ -560,7 +560,7 @@ async function probeAllCompat() {
 }
 
 /** Public URL of the video for providers that fetch it themselves (link downloads, or an uploaded video). */
-function videoUrlFor(payload) {
+async function videoUrlFor(payload) {
   const base = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL;
   if (!base) return null;
   let id = payload.fileId && files.has(payload.fileId) && /^video\//.test(files.get(payload.fileId).mime) ? payload.fileId : null;
@@ -575,21 +575,20 @@ function videoUrlFor(payload) {
     setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
     payload.fileId = id;
   }
-  return `${base.replace(/\/$/, '')}/api/file/${smallVideo(id)}`;
+  return `${base.replace(/\/$/, '')}/api/file/${await smallVideo(id)}`;
 }
 
-/** A small copy (≤480p, ≤90 s, low bitrate) for providers that reject large videos. Cached per file. */
+/** A shorter copy (first 45 s, no re-encoding: cheap on a tiny server) for providers that reject large videos. */
 const smallCache = new Map();
-function smallVideo(id) {
+async function smallVideo(id) {
   const f = files.get(id);
-  if (!f || f.size <= 8 * 1024 * 1024) return id;
+  if (!f || f.size <= 12 * 1024 * 1024) return id;
   if (smallCache.has(id)) return smallCache.get(id);
-  const out = path.join(f.dir, 'small.mp4');
-  const r = require('child_process').spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', f.path, '-t', '90', '-vf', 'scale=-2:480', '-r', '15',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '32', '-c:a', 'aac', '-b:a', '48k', '-movflags', '+faststart', out], { timeout: 120e3 });
-  if (r.status !== 0 || !fs.existsSync(out)) return id;
+  const out = path.join(f.dir, 'clip.mp4');
+  const r = await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', f.path, '-t', '45', '-c', 'copy', '-movflags', '+faststart', out], 30e3);
+  if (r.code !== 0 || !fs.existsSync(out)) return id;
   const sid = crypto.randomBytes(9).toString('hex');
-  files.set(sid, { path: out, mime: 'video/mp4', size: fs.statSync(out).size, dir: f.dir, name: 'small-' + sid.slice(0, 6) + '.mp4' });
+  files.set(sid, { path: out, mime: 'video/mp4', size: fs.statSync(out).size, dir: f.dir, name: 'clip-' + sid.slice(0, 6) + '.mp4' });
   setTimeout(() => files.delete(sid), FILE_TTL).unref();
   smallCache.set(id, sid);
   return sid;
@@ -604,7 +603,7 @@ async function tryCompat(p, payload) {
     let chat = geminiToChat(payload.body, maxImg);
     let video = null;
     const canVideo = (p.video || /omni/i.test(model)) && p.videoOk?.[model] !== false;
-    if (canVideo) video = videoUrlFor(payload);
+    if (canVideo) video = await videoUrlFor(payload);
     // With the video attached, two stills are plenty (more can trip the provider's input screening).
     const vchat = video ? geminiToChat(payload.body, 2, 'The full video is attached as well; watch it.') : chat;
     let r = await callCompat(p, model, vchat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
