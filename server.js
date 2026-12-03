@@ -575,7 +575,24 @@ function videoUrlFor(payload) {
     setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
     payload.fileId = id;
   }
-  return `${base.replace(/\/$/, '')}/api/file/${id}`;
+  return `${base.replace(/\/$/, '')}/api/file/${smallVideo(id)}`;
+}
+
+/** A small copy (≤480p, ≤90 s, low bitrate) for providers that reject large videos. Cached per file. */
+const smallCache = new Map();
+function smallVideo(id) {
+  const f = files.get(id);
+  if (!f || f.size <= 8 * 1024 * 1024) return id;
+  if (smallCache.has(id)) return smallCache.get(id);
+  const out = path.join(f.dir, 'small.mp4');
+  const r = require('child_process').spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', f.path, '-t', '90', '-vf', 'scale=-2:480', '-r', '15',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '32', '-c:a', 'aac', '-b:a', '48k', '-movflags', '+faststart', out], { timeout: 120e3 });
+  if (r.status !== 0 || !fs.existsSync(out)) return id;
+  const sid = crypto.randomBytes(9).toString('hex');
+  files.set(sid, { path: out, mime: 'video/mp4', size: fs.statSync(out).size, dir: f.dir, name: 'small-' + sid.slice(0, 6) + '.mp4' });
+  setTimeout(() => files.delete(sid), FILE_TTL).unref();
+  smallCache.set(id, sid);
+  return sid;
 }
 
 async function tryCompat(p, payload) {
