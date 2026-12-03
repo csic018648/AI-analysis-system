@@ -110,6 +110,11 @@
         <div class="label" data-i18n="chooseModels">使用哪些模型鑑定（可多選，交叉驗證）</div>
       </div>
       <div class="model-chips" id="modelChips"></div>
+      <div class="builtin-picker" id="builtinPicker" hidden>
+        <label for="builtinSelect" class="small" data-i18n="builtinPick">✨ TruthLens AI 使用的模型</label>
+        <div class="row gap"><select id="builtinSelect"></select><button class="icon-btn" id="builtinRefresh" type="button" title="↻">↻</button></div>
+        <div class="builtin-desc small" id="builtinDesc"></div>
+      </div>
       <div class="row wrap gap opts">
         <label class="check"><input type="checkbox" id="optSearch" /> <span data-i18n="optSearch">允許模型聯網查證（Claude / Gemini）</span></label>
       </div>
@@ -209,6 +214,6 @@
 
   <div id="toast" class="toast" hidden></div>
 
-  <script type="module" src="js/app.js?v=1.9.0"></script>
+  <script type="module" src="js/app.js?v=1.10.0"></script>
 </body>
 </html>

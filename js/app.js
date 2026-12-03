@@ -68,7 +68,11 @@ function configuredIds() {
 function ownKeyIds() { return configuredIds().filter(id => id !== 'builtin'); }
 
 function providerCfg(id) {
-  if (id === 'builtin') return { proxy: { base: state.fetcher.base, token: state.fetcher.token, fileId: state.link?.fileId || null }, model: state.fetcher.ai?.model || '' };
+  if (id === 'builtin') {
+    const [prov, ...rest] = (settings.builtinChoice || 'auto').split(':');
+    const pick = prov && prov !== 'auto' ? { provider: prov, model: rest.join(':') } : {};
+    return { proxy: { base: state.fetcher.base, token: state.fetcher.token, fileId: state.link?.fileId || null, ...pick }, model: pick.model || state.fetcher.ai?.model || '' };
+  }
   return settings.providers[id];
 }
 
@@ -98,6 +102,48 @@ function renderChips() {
       <span>${p.icon} ${esc(p.name)}</span><span class="m">${ok ? esc(cfg.model || '') : esc(t('notSet'))}</span></label>`;
   }).join('') + `<label class="chip ${state.mode === 'media' ? '' : 'disabled'}" data-id="local" title="${esc(t('localAlways'))}"><input type="checkbox" checked disabled/><span>🔬 ${esc(t('localForensicsShort'))}</span></label>`;
   $('#optSearch').checked = !!settings.search;
+  renderBuiltinPicker();
+}
+
+/* ------------------------------ Built-in AI model picker ------------------------------ */
+
+const STATUS_ICON = { ok: '✅', quota: '🚫', busy: '⏳', untested: '❔', error: '⚠️' };
+
+function choiceNote(c) {
+  const m = c.model.toLowerCase();
+  if (/lite/.test(m)) return t('capLite');
+  if (/gemini-\d+-(neon|carbon|argon|hydrogen)|pro/.test(m)) return t('capGeminiTop');
+  if (/super.*vl/.test(m)) return t('capNvSuper');
+  if (/omni/.test(m)) return t('capOmni');
+  if (/nano|mini|small|4b|12b/.test(m)) return t('capSmall');
+  return '';
+}
+
+function choiceCaps(c) {
+  if (c.video === true) return '🎞 ' + t('capVideo');
+  if (c.video === 'maybe') return '🎞 ' + t('capVideoMaybe', { n: c.maxImages || 8 });
+  return '📷 ' + t('capStills', { n: c.maxImages || 8 });
+}
+
+function renderBuiltinPicker() {
+  const box = $('#builtinPicker');
+  const show = builtinAvailable() && settings.selected.includes('builtin') && state.mode === 'media';
+  box.hidden = !show;
+  if (!show) return;
+  const choices = state.fetcher.ai?.choices || [];
+  const cur = settings.builtinChoice || 'auto';
+  const opt = (v, txt) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(txt)}</option>`;
+  const groups = {};
+  for (const c of choices) (groups[c.provider] = groups[c.provider] || []).push(c);
+  const gName = { gemini: 'Google Gemini', nvidia: 'NVIDIA NIM', openrouter: 'OpenRouter', zai: 'Z.ai GLM', groq: 'Groq', cohere: 'Cohere' };
+  $('#builtinSelect').innerHTML = opt('auto', t('choiceAuto')) + Object.entries(groups).map(([g, list]) =>
+    `<optgroup label="${esc(gName[g] || g)}">${list.map(c => opt(`${c.provider}:${c.model}`, `${STATUS_ICON[c.status] || ''} ${c.label} — ${c.video === true ? '🎞' : c.video === 'maybe' ? '🎞?' : '📷'} ${t('st_' + c.status)}`)).join('')}</optgroup>`).join('');
+  if (![...$('#builtinSelect').options].some(o => o.value === cur)) $('#builtinSelect').value = 'auto';
+  const sel = $('#builtinSelect').value;
+  const c = choices.find(x => `${x.provider}:${x.model}` === sel);
+  $('#builtinDesc').innerHTML = c
+    ? `<span class="cap">${esc(choiceCaps(c))}</span>${choiceNote(c) ? `<span class="cap">💡 ${esc(choiceNote(c))}</span>` : ''}<span class="cap">${STATUS_ICON[c.status] || ''} ${esc(t('stLong_' + c.status))}</span>`
+    : `<span class="cap">${esc(t('choiceAutoDesc'))}</span>`;
 }
 
 /* ------------------------------ Events ------------------------------ */
@@ -175,6 +221,14 @@ function bindEvents() {
     saveSettings(settings);
   });
   $('#optSearch').addEventListener('change', (e) => { settings.search = e.target.checked; saveSettings(settings); });
+  $('#builtinSelect').addEventListener('change', (e) => { settings.builtinChoice = e.target.value; saveSettings(settings); renderBuiltinPicker(); });
+  $('#builtinRefresh').addEventListener('click', async () => {
+    const f = state.fetcher; if (!f) return;
+    $('#builtinRefresh').disabled = true;
+    try { const j = await fetcherHealth(f.base, f.token, 90000); f.ok = !!(j.ytdlp || j.ai); f.ai = j.ai || null; f.version = j.version || ''; } catch { /* keep */ }
+    $('#builtinRefresh').disabled = false;
+    updateFetcherStatus(); renderChips();
+  });
 
   $('#runBtn').addEventListener('click', run);
   $('#cancelBtn').addEventListener('click', () => state.abort?.abort());
@@ -635,6 +689,7 @@ async function runProviders(ids, buildReq, normalize) {
       step('p_' + id, 'done', `${(out.ms / 1000).toFixed(1)}s`);
       let note = '';
       if (out.note) note = t('nativeFallbackNote');
+      if (id === 'builtin' && out.skipped?.length && cfg.proxy?.model) note = t('choiceSkipped', { m: cfg.proxy.model, why: out.skipped[0].replace(/^[^:]+:\s*/, '').slice(0, 120) });
       return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, imagesUsed: out.imagesUsed ?? (req.images || []).length, sources: out.sources || [], note };
     } catch (e) {
       if (e?.code === 'ABORTED') throw e;

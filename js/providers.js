@@ -285,7 +285,7 @@ async function callGemini(cfg, req, signal) {
       if (proxy.token) headers['x-truthlens-token'] = proxy.token;
       return doFetch(proxy.base.replace(/\/?$/, '/') + 'api/ai', {
         method: 'POST', signal, headers,
-        body: JSON.stringify({ body, fileId: usedNative && proxy.fileId ? proxy.fileId : undefined }),
+        body: JSON.stringify({ body, fileId: proxy.fileId || undefined, provider: proxy.provider || undefined, model: proxy.model || undefined }),
       });
     }
     return doFetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -305,7 +305,7 @@ async function callGemini(cfg, req, signal) {
   const parsed = parseFromTexts(texts);
   const meta = data._truthlens || {};
   if (proxy && meta.nativeVideo !== undefined) usedNative = !!meta.nativeVideo; // the server knows what the model saw
-  return { json: parsed, model: meta.model || model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote, imagesUsed: meta.images };
+  return { json: parsed, model: meta.model || model, usage: data.usageMetadata, sources, nativeVideo: usedNative, note: nativeNote, imagesUsed: meta.images, skipped: meta.skipped };
 }
 
 /* ------------------------------ OpenAI & compatible ------------------------------ */

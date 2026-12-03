@@ -171,7 +171,7 @@ const nvCapture = { down: false };
 const nvSrv = (await import('node:http')).createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   res.setHeader('content-type', 'application/json');
-  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'google/gemma-3-12b-it' }, { id: 'meta/llama-3.2-90b-vision-instruct' }, { id: 'nvidia/nemotron-nano-12b-v2-vl' }, { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }, { id: 'nvidia/nv-embedqa-e5-v5' }] }));
+  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'google/gemma-3-12b-it' }, { id: 'meta/llama-3.2-90b-vision-instruct' }, { id: 'nvidia/nemotron-nano-12b-v2-vl' }, { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }, { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' }, { id: 'nvidia/nv-embedqa-e5-v5' }] }));
   const j = JSON.parse(body || '{}');
   if (nvCapture.down) { res.statusCode = 503; return res.end(JSON.stringify({ error: { message: 'busy' } })); }
   if (j.model === 'nvidia/nemotron-3.5-super-vl-120b-a12b' && !j.chat_template_kwargs) {
@@ -180,6 +180,11 @@ const nvSrv = (await import('node:http')).createServer(async (req, res) => {
   if (j.model === 'google/gemma-3-12b-it') { res.statusCode = 404; return res.end(JSON.stringify({ error: { message: "Function 'x': Not found for account" } })); }
   const isProbe = JSON.stringify(j).includes('What color is in this image');
   if (!isProbe) { nvCapture.body = j; nvCapture.auth = req.headers.authorization; }
+  const hasVideo = JSON.stringify(j.messages || []).includes('"video_url"');
+  if (hasVideo) {
+    nvCapture.videoUrl = j.messages.at(-1).content.find(c => c.type === 'video_url').video_url.url;
+    if (!j.model.includes('omni')) { res.statusCode = 400; return res.end(JSON.stringify({ error: { message: 'video not supported' } })); }
+  }
   const text = isProbe ? 'red' : JSON.stringify({ verdict: 'likely_ai', ai_probability: 77, confidence: 'medium', manipulation_type: 'fully_generated', suspected_generator: '', summary: 'nvidia mock', fake_evidence: [], real_evidence: [], limitations: [], verification_tips: [] });
   res.end(JSON.stringify({ model: j.model, choices: [{ message: { role: 'assistant', content: text } }] }));
 }).listen(PORT_NV);
@@ -202,7 +207,7 @@ const srv = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT)]
 // App server WITH link downloader (like the Docker / Render deployment)
 let hasYtdlp = true;
 try { execFileSync('yt-dlp', ['--version']); } catch { hasYtdlp = false; }
-const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100', GEMINI_API_KEY: 'server-test-key', GEMINI_BASE: `http://127.0.0.1:${PORT_GEM}`, NVIDIA_API_KEY: 'nv-test-key', NVIDIA_BASE_URL: `http://127.0.0.1:${PORT_NV}/v1` } });
+const srvDl = spawn(process.execPath, [path.join(ROOT, 'server.js'), String(PORT_DL)], { stdio: 'ignore', env: { ...process.env, ALLOW_PRIVATE: '1', RATE_LIMIT: '100', GEMINI_API_KEY: 'server-test-key', GEMINI_BASE: `http://127.0.0.1:${PORT_GEM}`, NVIDIA_API_KEY: 'nv-test-key', NVIDIA_BASE_URL: `http://127.0.0.1:${PORT_NV}/v1`, RENDER_EXTERNAL_URL: `http://localhost:${PORT_DL}` } });
 // A plain file host standing in for a social-media site
 const http = await import('node:http');
 const POST_HTML = `<!doctype html><html><head><meta property="og:site_name" content="Instagram">
@@ -568,6 +573,34 @@ await test('FREE POOL: Gemini busy → NVIDIA (OpenAI-compatible) answers from t
     assert.match(await page.textContent('.verdict-card .judged'), /判斷模型：.*NVIDIA.*只看了 \d+ 張截圖/);
     assert.equal(nvCapture.body.messages[0].role, 'system');
   } finally { gemCapture.allBusy = false; await ctx.close(); }
+});
+
+await test('MODEL PICKER: list with status + abilities; choosing NVIDIA Omni sends the video', async () => {
+  const { ctx, page, errors } = await newPage();
+  try {
+    await page.goto(URL_DL);
+    await page.waitForSelector('#builtinPicker:not([hidden]) #builtinSelect option[value^="nvidia:"]', { timeout: 20000, state: 'attached' });
+    const opts = await page.locator('#builtinSelect option').allTextContents();
+    assert.ok(opts[0].includes('自動選擇'), opts.join('|'));
+    assert.ok(opts.some(o => /gemini-4-neon/.test(o) && /🎞/.test(o)), 'gemini listed as video');
+    assert.ok(opts.some(o => /super-vl/.test(o) && /📷/.test(o) && /可用/.test(o)), 'nvidia super listed as stills + ok');
+    assert.ok(opts.some(o => /omni/.test(o) && /🎞\?/.test(o)), 'omni listed as maybe-video');
+    assert.match(await page.textContent('#builtinDesc'), /優先使用能看完整影片的 Gemini/);
+    await page.selectOption('#builtinSelect', 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
+    assert.match(await page.textContent('#builtinDesc'), /只看截圖.*最多 12 張/);
+    assert.match(await page.textContent('#builtinDesc'), /最強的開源視覺模型/);
+    await page.selectOption('#builtinSelect', 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
+    await page.setInputFiles('#fileInput', path.join(FIX, 'ai_like.mp4'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .model-card:not(.err)', { timeout: 90000 });
+    assert.match(await page.textContent('.verdict-card .judged'), /omni.*看了完整影片/);
+    assert.match(nvCapture.videoUrl, new RegExp(`^http://localhost:${PORT_DL}/api/file/[a-f0-9]{18}$`));
+    const v = await fetch(nvCapture.videoUrl);
+    assert.equal(v.status, 200, 'video URL served to the provider');
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('truthlens.settings.v1')).builtinChoice);
+    assert.equal(saved, 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
 });
 
 await test('BUILT-IN AI: all providers busy → clear message + retry button', async () => {

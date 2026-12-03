@@ -558,18 +558,38 @@ async function probeAllCompat() {
   compatTimer.unref();
 }
 
+/** Public URL of the video for providers that fetch it themselves (link downloads, or an uploaded video). */
+function videoUrlFor(payload) {
+  const base = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL;
+  if (!base) return null;
+  let id = payload.fileId && files.has(payload.fileId) && /^video\//.test(files.get(payload.fileId).mime) ? payload.fileId : null;
+  if (!id) {
+    const part = (payload.body?.contents?.[0]?.parts || []).find(x => x.inlineData && /^video\//.test(x.inlineData.mimeType));
+    if (!part) return null;
+    id = crypto.randomBytes(9).toString('hex');
+    const dir = path.join(TMP, id); fs.mkdirSync(dir);
+    const fp = path.join(dir, 'upload.mp4');
+    fs.writeFileSync(fp, Buffer.from(part.inlineData.data, 'base64'));
+    files.set(id, { path: fp, mime: part.inlineData.mimeType, size: fs.statSync(fp).size, dir, name: 'upload-' + id.slice(0, 6) + '.mp4' });
+    setTimeout(() => { files.delete(id); fs.rmSync(dir, { recursive: true, force: true }); }, FILE_TTL).unref();
+    payload.fileId = id;
+  }
+  return `${base.replace(/\/$/, '')}/api/file/${id}`;
+}
+
 async function tryCompat(p, payload) {
-  const order = [...new Set([p.model, ...p.candidates].filter(Boolean))].slice(0, 3);
+  let order = [...new Set([p.model, ...p.candidates].filter(Boolean))].slice(0, 3);
+  if (payload.provider === p.id && payload.model && p.candidates.includes(payload.model)) order = [payload.model, ...order.filter(m => m !== payload.model)];
   let last = null;
   for (const model of order) {
     let maxImg = p.imgLimit?.[model] || Math.max(maxImagesFor(p, model), p.maxImagesTry || 0);
     let chat = geminiToChat(payload.body, maxImg);
     let video = null;
-    if (p.video && payload.fileId && files.has(payload.fileId) && process.env.RENDER_EXTERNAL_URL && /^video\//.test(files.get(payload.fileId).mime)) {
-      video = `${process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '')}/api/file/${payload.fileId}`;
-    }
+    const canVideo = (p.video || /omni/i.test(model)) && p.videoOk?.[model] !== false;
+    if (canVideo) video = videoUrlFor(payload);
     let r = await callCompat(p, model, chat, { video, maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
-    if (!r.ok && video && r.status === 400) { video = null; r = await callCompat(p, model, chat); }
+    if (video) p.videoOk = { ...(p.videoOk || {}), [model]: r.ok ? true : (r.status >= 400 && r.status < 500 ? false : undefined) };
+    if (!r.ok && video && r.status >= 400 && r.status < 500) { video = null; r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 }); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
     // Too many images for this model: halve until it accepts (remembered per model).
     // (NVIDIA reports too many images as "input rejected by content safety screening".)
@@ -620,6 +640,37 @@ async function builtinAI(payload) {
   const main = errors.find(e => e.status === 429) ? errors.find(e => e.status !== 429 && e.status !== 404) || errors[0] : errors[0];
   const code = errors.every(e => e.status === 429) ? 'AI_QUOTA' : errors.some(e => e.status === 599) && errors.every(e => [599, 503, 429].includes(e.status)) ? 'AI_BUSY' : 'AI_BUSY';
   throw httpError(502, code, errors.map(e => `${e.provider}${e.model ? '/' + e.model : ''}: ${e.status} ${String(e.msg).slice(0, 80)}`).join(' | ').slice(0, 600));
+}
+
+function statusOf(err) {
+  if (!err) return 'untested';
+  if (/^ok$/.test(err)) return 'ok';
+  if (/^404/.test(err)) return 'unavailable';
+  if (/^429/.test(err)) return 'quota';
+  if (/^(503|599|500)|timeout|empty/i.test(err)) return 'busy';
+  return 'error';
+}
+
+/** Models the user can pick for the built-in AI, with live status and what each can see. */
+function aiChoices() {
+  const out = [];
+  if (GEMINI_KEY) {
+    for (const m of [...new Set([geminiModel, ...geminiCandidates])]) {
+      const h = modelHealth[m];
+      const st = h ? (h.ok ? 'ok' : statusOf(h.error)) : 'untested';
+      if (st === 'unavailable') continue;
+      out.push({ provider: 'gemini', model: m, label: geminiCatalog.find(c => c.name === m)?.display || m, video: true, audio: true, status: st });
+    }
+  }
+  for (const p of compatProviders) {
+    for (const m of p.candidates) {
+      const tr = p.tried[m];
+      const st = m === p.model && p.ok ? 'ok' : statusOf(tr);
+      if (st === 'unavailable') continue;
+      out.push({ provider: p.id, model: m, label: `${p.label} · ${m}`, video: p.videoOk?.[m] === true ? true : ((p.video || /omni/i.test(m)) && p.videoOk?.[m] !== false ? 'maybe' : false), audio: false, status: st, maxImages: p.imgLimit?.[m] || Math.max(maxImagesFor(p, m), p.maxImagesTry || 0) });
+    }
+  }
+  return out;
 }
 
 function aiStatus() {
@@ -674,7 +725,8 @@ async function builtinGemini(payload) {
     .sort((a, b) => (modelHealth[b]?.ok ? 1 : 0) - (modelHealth[a]?.ok ? 1 : 0));
   // With other free providers configured, give up on Gemini sooner and let the pool answer.
   const poolExists = compatProviders.length > 0;
-  const models = [...new Set(okFirst)].slice(0, poolExists ? 3 : 6);
+  let models = [...new Set(okFirst)].slice(0, poolExists ? 3 : 6);
+  if (payload.model && (geminiCatalog.some(m => m.name === payload.model) || payload.model === geminiModel)) models = [payload.model, ...models.filter(m => m !== payload.model)];
   let payloadJson = JSON.stringify(clean);
   const errors = [];
   for (let i = 0; i < models.length; i++) {
@@ -696,6 +748,7 @@ async function builtinGemini(payload) {
         lowResUnsupported = true; delete clean.generationConfig.mediaResolution; payloadJson = JSON.stringify(clean); attempt--; continue;
       }
       errors.push({ model, status: r.status, msg });
+      if ([429, 503, 500, 599].includes(r.status)) modelHealth[model] = { ok: false, at: new Date().toISOString(), error: `${r.status} ${msg}` };
       if (r.status === 404) { modelHealth[model] = { ok: false, at: new Date().toISOString(), error: `404 ${msg}` }; break; }
       if (r.status === 400 || r.status === 401 || r.status === 403) break; // not transient
       if (attempt < tries - 1) await new Promise(res => setTimeout(res, 4000 * (attempt + 1)));
@@ -735,7 +788,7 @@ async function handleApi(req, res, p) {
       ok: true, service: 'truthlens-fetcher', version: VERSION, ytdlp: ytdlpVersion, tokenRequired: !!TOKEN,
       ai: (GEMINI_KEY || compatProviders.length) ? (() => {
         const st = aiStatus();
-        return { provider: 'pool', model: st.firstOk, available: st.available, providers: st.providers, fallbacks: geminiCandidates, models: modelHealth, catalog: geminiCatalog };
+        return { provider: 'pool', model: st.firstOk, available: st.available, providers: st.providers, choices: aiChoices(), fallbacks: geminiCandidates, models: modelHealth, catalog: geminiCatalog };
       })() : null,
     });
   }
