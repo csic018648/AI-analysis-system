@@ -589,6 +589,29 @@ await test('NO API KEY: undownloadable link gives basic report with verification
   await ctx.close();
 });
 
+await test('share after idle: sleeping server shows a wake-up step at once, then analyzes', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 900 }, locale: 'zh-TW', serviceWorkers: 'block' });
+  let healthCalls = 0;
+  await ctx.route('https://truthlens-7zs4.onrender.com/**', async (r) => {
+    const u = r.request().url();
+    if (u.endsWith('/api/health')) {
+      healthCalls++;
+      await new Promise(res => setTimeout(res, 4000)); // cold start
+      return r.fulfill({ json: { ok: true, service: 'truthlens-fetcher', version: 'x', ytdlp: null, ai: null } });
+    }
+    return r.fulfill({ status: 503, json: { error: 'YTDLP_MISSING' } });
+  });
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', e => errors.push(String(e)));
+  await page.goto(URL0 + '?url=' + encodeURIComponent('https://vm.tiktok.com/ZMabc123/'));
+  await page.waitForSelector('#progress:not([hidden]) #steps li[data-id=wake]', { timeout: 2500 });
+  assert.match(await page.textContent('#steps'), /喚醒分析伺服器/);
+  await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 30000 });
+  assert.ok(healthCalls >= 1);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 await test('NO API KEY: text message gets rule-based hoax check', async () => {
   const { ctx, page, errors } = await newPage();
   await page.goto(URL0);

@@ -33,10 +33,12 @@ handleLaunch();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   // Always check for a new version; when it takes over, reload into it (or offer a button if busy).
   const hadController = !!navigator.serviceWorker.controller;
+  // Opened from "Share" / ?url= : never reload underneath it (that would drop the shared item).
+  const launchedWithItem = /[?&](shared|url|text)=/.test(location.search);
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController) return; // first install, nothing old to replace
-    if (state.busy || state.report || state.file || state.link) showUpdateBanner();
+    if (launchedWithItem || state.busy || state.report || state.file || state.link) showUpdateBanner();
     else location.reload();
   });
 }
@@ -487,15 +489,9 @@ function errorText(e) {
 
 async function run() {
   if (state.busy) return;
-  if (state.fetcher && state.fetcher.ok === null && state.fetcher.health) {
-    toast(t('fetcherWaking'), 8000);
-    await state.fetcher.health;
-  }
-  const ids = configuredIds().filter(id => settings.selected.includes(id));
   if (state.mode === 'media' && !state.file && !state.link) { toast(t('needFile')); return; }
   if (state.mode === 'text') {
     if (!$('#newsText').value.trim() && !state.textImages.length) { toast(t('needText')); return; }
-
   }
   state.busy = true;
   state.abort = new AbortController();
@@ -506,6 +502,8 @@ async function run() {
   const stopTimer = startTimer();
   linkStepDone = null;
   try {
+    await wakeServer();
+    const ids = configuredIds().filter(id => settings.selected.includes(id));
     const rep = state.mode === 'media' ? await runMedia(ids) : await runText(ids);
     if (rep && state.link) rep.source = { url: state.link.url, platform: state.link.platform.name, icon: state.link.platform.icon, info: state.link.info || null };
     if (!rep) return;
@@ -521,6 +519,26 @@ async function run() {
     $('#runBtn').disabled = false;
     $('#progress').hidden = true;
   }
+}
+
+/** The free server sleeps when idle: wake it as a visible step (30–90 s) before analysing. */
+async function wakeServer() {
+  const f = state.fetcher;
+  if (!f || f.ok === true || f.sameOrigin) return;
+  resetSteps([['wake', t('stepWake')]]);
+  step('wake', 'active', t('stepWakeHint'));
+  try {
+    if (f.ok === null && f.health) await f.health;
+    if (f.ok !== true) {
+      // The first check may have timed out during a cold start: ask again.
+      const j = await fetcherHealth(f.base, f.token, 120000);
+      f.ok = !!(j.ytdlp || j.ai); f.ai = j.ai || null; f.ytdlp = !!j.ytdlp; f.version = j.version || '';
+    }
+  } catch { f.ok = false; }
+  updateFetcherStatus(); renderChips();
+  step('wake', f.ok ? 'done' : 'fail', f.ok ? '' : t('fetcherBad'));
+  if (f.ok) linkStepDone = null;
+  if (state.abort?.signal.aborted) throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
 }
 
 function providerLabel(id) { return id === 'builtin' ? `✨ ${t('builtinName')}` : `${PROVIDERS[id].icon} ${PROVIDERS[id].name}`; }

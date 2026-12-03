@@ -178,6 +178,8 @@ const zhTW = {
   verAi: "內建 AI：",
   updateReady: "有新版本可用",
   updateNow: "立即更新",
+  stepWake: "喚醒分析伺服器",
+  stepWakeHint: "免費主機閒置後會休眠，第一次約需 30～60 秒，請稍候…",
 };
 
 const zhCN = {
@@ -358,6 +360,8 @@ const zhCN = {
   verAi: "内置 AI：",
   updateReady: "有新版本可用",
   updateNow: "立即更新",
+  stepWake: "唤醒分析服务器",
+  stepWakeHint: "免费主机闲置后会休眠，第一次约需 30～60 秒，请稍候…",
 };
 
 const en = {
@@ -538,6 +542,8 @@ const en = {
   verAi: "built-in AI:",
   updateReady: "A new version is available",
   updateNow: "Update now",
+  stepWake: "Waking the analysis server",
+  stepWakeHint: "the free host sleeps when idle; the first request takes ~30–60 s…",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };
