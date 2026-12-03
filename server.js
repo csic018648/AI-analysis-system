@@ -417,7 +417,7 @@ const PROBE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAA
 
 const COMPAT_DEFS = [
   { id: 'zai', label: 'Z.ai GLM', env: 'ZAI_API_KEY', base: 'https://api.z.ai/api/paas/v4', models: ['glm-4.6v-flash'], discover: false, video: true, maxImages: 10 },
-  { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true, maxImagesTry: 16,
+  { id: 'nvidia', label: 'NVIDIA', env: 'NVIDIA_API_KEY', base: 'https://integrate.api.nvidia.com/v1', discover: true, maxImagesTry: 12,
     want: /(vl|vision|omni|llava|multimodal|gemma-3|llama-4)/i, avoid: /(embed|retriev|rerank|ocr|parse|guard|safety|reward|clip|nv-dino|grounding|cosmos)/i,
     prefer: [/nemotron.*super.*vl/i, /nemotron.*(vl|omni)/i, /qwen.*vl/i, /llama-4-maverick/i, /llama-4-scout/i, /gemma-3-27b/i, /llama-3\.2-90b-vision/i, /mistral.*(small|medium)/i], maxImages: 8 },
   { id: 'openrouter', label: 'OpenRouter', env: 'OPENROUTER_API_KEY', base: 'https://openrouter.ai/api/v1', discover: true, freeOnly: true,
@@ -572,7 +572,8 @@ async function tryCompat(p, payload) {
     if (!r.ok && video && r.status === 400) { video = null; r = await callCompat(p, model, chat); }
     if (!r.ok && r.status === 400 && /response_format|json/i.test(r.msg)) r = await callCompat(p, model, chat, { json: false });
     // Too many images for this model: halve until it accepts (remembered per model).
-    while (!r.ok && [400, 413, 422].includes(r.status) && /image|too (many|large)|limit|exceed|payload/i.test(r.msg) && maxImg > 1) {
+    // (NVIDIA reports too many images as "input rejected by content safety screening".)
+    while (!r.ok && [400, 413, 422].includes(r.status) && /image|too (many|large)|limit|exceed|payload|safety|screening|rejected/i.test(r.msg) && maxImg > 1) {
       maxImg = Math.max(1, Math.floor(maxImg / 2));
       p.imgLimit = { ...(p.imgLimit || {}), [model]: maxImg };
       chat = geminiToChat(payload.body, maxImg);

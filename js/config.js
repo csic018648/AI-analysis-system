@@ -1,5 +1,5 @@
 // App version shown in the UI. Keep in sync with package.json and sw.js (a test checks this).
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.8.1';
 
 // Deployment configuration.
 // Link-downloader service used when the user hasn't set one in Settings.
