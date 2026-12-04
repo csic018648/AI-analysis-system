@@ -603,6 +603,7 @@ async function tryCompat(p, payload) {
     order = [...new Set([...vid.slice(0, 1), ...order])].slice(0, 3);
   }
   if (payload.provider === p.id && payload.model && p.candidates.includes(payload.model)) order = [payload.model, ...order.filter(m => m !== payload.model)];
+  if (payload.only && payload.provider === p.id && payload.model) order = [payload.model];
   let last = null;
   for (const model of order) {
     let maxImg = p.imgLimit?.[model] || Math.max(maxImagesFor(p, model), p.maxImagesTry || 0);
@@ -657,6 +658,7 @@ async function builtinAI(payload) {
   if (payload.provider) {
     const want = payload.provider === 'gemini' ? 'gemini' : compatProviders.find(x => x.id === payload.provider);
     if (want) { order.splice(order.indexOf(want), 1); order.unshift(want); }
+    if (want && payload.only) order.splice(1); // diagnostics: this provider/model only, no fallback
   }
   for (const p of order) {
     try {
@@ -758,6 +760,7 @@ async function builtinGemini(payload) {
   const poolExists = compatProviders.length > 0;
   let models = [...new Set(okFirst)].slice(0, poolExists ? 3 : 6);
   if (payload.model && (geminiCatalog.some(m => m.name === payload.model) || payload.model === geminiModel)) models = [payload.model, ...models.filter(m => m !== payload.model)];
+  if (payload.only && payload.model) models = [payload.model];
   let payloadJson = JSON.stringify(clean);
   const errors = [];
   for (let i = 0; i < models.length; i++) {
