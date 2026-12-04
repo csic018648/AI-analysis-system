@@ -109,6 +109,8 @@ Calibration rules:
 - If evidence is mixed or weak, say "uncertain" with a probability near 50 rather than guessing.
 - Modern generators (Veo, Sora, Kling, Wan, Seedance, Hailuo, Runway…) produce photorealistic video. The ABSENCE of obvious glitches is NOT evidence of authenticity. Only give a low ai_probability when you see POSITIVE signs of real capture (natural sensor noise and compression, consistent fine text, imperfect handheld motion, verifiable context). Viral, surprising, cute, dramatic or "too perfect" clips with no provenance deserve extra scrutiny.
 - Typical tells in 2025-2026 AI video: plastic or airbrushed skin, eyes/teeth that change between frames, fingers/hands merging with objects, objects that morph during interaction (eating, pouring, cutting, holding), background people or text that warp, lighting that is too clean and cinematic, perfectly smooth camera moves, animals with uncanny anatomy or behaviour, physics that is slightly "floaty". Check every one of these.
+- Multi-shot videos (builds, tutorials, before/after): check that the SAME object or person stays the same across shots — e.g. the thing being assembled must match the finished product (shape, body panels, parts, logos). A finished object that differs from the one being built means the story is fabricated or AI-generated.
+- On-screen labels / captions: read them literally. Misspellings (e.g. "Sener" for "Sensor"), labels pointing at the wrong part, or parts that don't match their label are tells of generated or fabricated content. Never claim text is spelled correctly unless you have read every word.
 - ai_probability guidance: 85-100 clear generation/manipulation artifacts; 60-84 several moderate signs; 40-59 inconclusive; 15-39 mostly authentic signs; 0-14 strong authenticity evidence.
 - Always also list what supports authenticity (real_evidence) — even for fake media, if any.
 - verification_tips: practical steps (reverse image search, find original uploader, check official news sources, contentcredentials.org/verify, look at specific moments again).
@@ -213,8 +215,12 @@ export function parseJsonLoose(text) {
   if (start >= 0 && end > start) {
     const cand = s.slice(start, end + 1);
     try { return JSON.parse(cand); } catch { /* fall through */ }
-    // Remove trailing commas
-    try { return JSON.parse(cand.replace(/,\s*([}\]])/g, '$1')); } catch { /* fall through */ }
+    // Common small-model slips: trailing commas, an enum value that lost its key ("strong" instead of "strength":"strong").
+    const repaired = cand
+      .replace(/,\s*([}\]])/g, '$1')
+      .replace(/,\s*"(strong|moderate|weak)"\s*}/g, ',"strength":"$1"}')
+      .replace(/,\s*"(low|medium|high)"\s*,\s*"manipulation_type"/g, ',"confidence":"$1","manipulation_type"');
+    try { return JSON.parse(repaired); } catch { /* fall through */ }
   }
   throw new Error('INVALID_JSON');
 }

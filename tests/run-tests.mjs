@@ -81,6 +81,8 @@ await test('parseJsonLoose handles fences, prose and trailing commas', () => {
   assert.equal(prompt.parseJsonLoose('Here is the result: {"a":2} hope it helps').a, 2);
   assert.equal(prompt.parseJsonLoose('{"a":[1,2,],}').a.length, 2);
   assert.throws(() => prompt.parseJsonLoose('no json here'));
+  const slip = prompt.parseJsonLoose('{"fake_evidence":[{"title":"x","box":[0.1,0.2,0.3,0.4],"strong"}],"verdict":"ai_generated"}');
+  assert.equal(slip.fake_evidence[0].strength, 'strong');
 });
 
 await test('normalizeMedia fills defaults and clamps values', () => {
