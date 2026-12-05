@@ -365,11 +365,11 @@ async function probeGeminiModels() {
     } catch (e) {
       modelHealth[m] = { ok: false, ms: Date.now() - t0, at: new Date().toISOString(), error: String(e.name === 'TimeoutError' ? 'timeout' : e.message).slice(0, 120) };
     }
-    if (modelHealth[m].ok) {
+    if (modelHealth[m].ok && !found) {
       if (m !== geminiModel) { geminiCandidates = all.filter(x => x !== m); geminiModel = m; }
       found = true;
-      break;
     }
+    // Check every model so the app can list only the ones that currently work.
   }
   if (!found) geminiCandidates = all.slice(1);
   // Re-check often while everything is overloaded, otherwise every 30 minutes.
@@ -538,15 +538,18 @@ async function callCompatOnce(p, model, chat, { json = true, timeoutMs = 150e3, 
 }
 
 async function probeCompat(p) {
+  p.ok = null;
   await discoverCompat(p);
   const chat = { system: '', content: [{ type: 'text', text: 'What color is in this image? Answer with one word.' }, { type: 'image_url', image_url: { url: PROBE_PNG } }] };
   for (const model of p.candidates.slice(0, 5)) {
     const r = await callCompat(p, model, chat, { json: false, timeoutMs: 60e3, maxTokens: 1024 });
     p.tried[model] = r.ok ? 'ok' : `${r.status} ${r.msg}`.slice(0, 120);
     if (!r.ok && r.status === 404) p.candidates = p.candidates.filter(x => x !== model); // not available for this account
-    if (r.ok) { p.model = model; p.ok = true; p.error = null; p.at = new Date().toISOString(); return; }
+    if (r.ok && !p.ok) { p.model = model; p.ok = true; p.error = null; }
   }
-  p.ok = false; p.at = new Date().toISOString();
+  p.at = new Date().toISOString();
+  if (p.ok) return;
+  p.ok = false;
   p.error = p.candidates.length ? 'no model answered' : (p.error || 'no vision model found');
 }
 
@@ -631,8 +634,9 @@ async function tryCompat(p, payload) {
       chat = geminiToChat(payload.body, maxImg);
       r = await callCompat(p, model, chat, { maxTokens: p.id === 'nvidia' ? 8192 : 4096 });
     }
+    p.tried[model] = r.ok ? 'ok' : `${r.status} ${r.msg}`.slice(0, 120); // keeps the app's model list current
     if (r.ok) {
-      p.model = model; p.ok = true; p.error = null;
+      p.ok = true; p.error = null;
       return { candidates: [{ content: { parts: [{ text: r.text }] }, finishReason: 'STOP' }], _truthlens: { model: `${p.label} · ${model}`, provider: p.id, nativeVideo: !!video, images: chat.content.filter(c => c.type === 'image_url').length } };
     }
     const err = { provider: p.id, model, status: r.status, msg: r.msg };

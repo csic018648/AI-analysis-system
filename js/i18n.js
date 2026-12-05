@@ -217,6 +217,15 @@ const zhTW = {
   stLong_error: "最近測試失敗。",
   choiceSkipped: "你選的 {m} 這次無法使用（{why}），已自動改用此模型。",
   capVideoNoAudio: "看影片（不分析聲音）：能看到動作與前後一致性；長影片只看前 45 秒。",
+  choiceRecommended: "推薦（預設）",
+  otherModels: "其他模型（目前可用）",
+  tagVideo: "看影片",
+  tagStills: "只看截圖",
+  choiceRecommendedDesc: "同時用 {m} 各判斷一次，兩個都看完整影片＋聲音，報告會並列兩個結果並交叉比對。其中一個不能用時只用另一個；兩個都不能用時，會自動改用其他可用的模型並註明。",
+  recFallbackStep: "推薦模型這次都不能用，改用其他模型…",
+  recBothFailed: "推薦的兩個模型這次都不能用（{why}），已自動改用此模型。",
+  tagVideoMaybe: "可能可看影片",
+  choiceAutoShort: "自動選擇可用的模型",
 };
 
 const zhCN = {
@@ -436,6 +445,15 @@ const zhCN = {
   stLong_error: "最近测试失败。",
   choiceSkipped: "你选的 {m} 这次无法使用（{why}），已自动改用此模型。",
   capVideoNoAudio: "看视频（不分析声音）：能看到动作与前后一致性；长视频只看前 45 秒。",
+  choiceRecommended: "推荐（默认）",
+  otherModels: "其他模型（目前可用）",
+  tagVideo: "看视频",
+  tagStills: "只看截图",
+  choiceRecommendedDesc: "同时用 {m} 各判断一次，两个都看完整视频＋声音，报告会并列两个结果并交叉比对。其中一个不能用时只用另一个；两个都不能用时，会自动改用其他可用的模型并注明。",
+  recFallbackStep: "推荐模型这次都不能用，改用其他模型…",
+  recBothFailed: "推荐的两个模型这次都不能用（{why}），已自动改用此模型。",
+  tagVideoMaybe: "可能可看视频",
+  choiceAutoShort: "自动选择可用的模型",
 };
 
 const en = {
@@ -655,6 +673,15 @@ const en = {
   stLong_error: "Recent test failed.",
   choiceSkipped: "Your choice {m} was unavailable this time ({why}); this model was used instead.",
   capVideoNoAudio: "Watches the video (no audio analysis): sees motion and continuity; long videos: first 45 s only.",
+  choiceRecommended: "Recommended (default)",
+  otherModels: "Other models (currently working)",
+  tagVideo: "watches video",
+  tagStills: "stills only",
+  choiceRecommendedDesc: "Runs {m} side by side; both watch the full video + audio and the report shows both verdicts for cross-checking. If one is unavailable the other is used alone; if both are, another working model is used automatically and noted.",
+  recFallbackStep: "Recommended models unavailable, using another model…",
+  recBothFailed: "Both recommended models were unavailable this time ({why}); this model was used instead.",
+  tagVideoMaybe: "may watch video",
+  choiceAutoShort: "any working model",
 };
 
 const DICTS = { 'zh-TW': zhTW, 'zh-CN': zhCN, en };

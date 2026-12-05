@@ -15,6 +15,18 @@ export const PROVIDERS = {
     nativeVideo: true,
     builtin: true,
   },
+  // Second built-in slot: used when two recommended models are cross-checked.
+  builtin2: {
+    name: 'TruthLens AI',
+    vendor: 'Gemini',
+    icon: '✨',
+    defaultModel: '',
+    models: [],
+    keyUrl: '',
+    search: true,
+    nativeVideo: true,
+    builtin: true,
+  },
   claude: {
     name: 'Claude',
     vendor: 'Anthropic',
@@ -285,7 +297,7 @@ async function callGemini(cfg, req, signal) {
       if (proxy.token) headers['x-truthlens-token'] = proxy.token;
       return doFetch(proxy.base.replace(/\/?$/, '/') + 'api/ai', {
         method: 'POST', signal, headers,
-        body: JSON.stringify({ body, fileId: proxy.fileId || undefined, provider: proxy.provider || undefined, model: proxy.model || undefined }),
+        body: JSON.stringify({ body, fileId: proxy.fileId || undefined, provider: proxy.provider || undefined, model: proxy.model || undefined, only: proxy.only || undefined }),
       });
     }
     return doFetch(`${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -355,7 +367,7 @@ export async function analyzeWith(providerId, cfg, req, signal) {
   const t0 = performance.now();
   let out;
   if (providerId === 'claude') out = await callClaude(cfg, req, signal);
-  else if (providerId === 'gemini' || providerId === 'builtin') out = await callGemini(cfg, req, signal);
+  else if (providerId === 'gemini' || providerId === 'builtin' || providerId === 'builtin2') out = await callGemini(cfg, req, signal);
   else out = await callOpenAI(cfg, req, signal, providerId);
   out.ms = Math.round(performance.now() - t0);
   return out;

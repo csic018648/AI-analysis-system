@@ -18,7 +18,8 @@ fs.mkdirSync(OUT, { recursive: true });
 
 let passed = 0, failed = 0;
 async function test(name, fn) {
-  try { await fn(); passed++; console.log('  ✅', name); } catch (e) { failed++; console.log('  ❌', name, '\n     ', e?.stack?.split('\n').slice(0, 4).join('\n      ')); }
+  if (process.env.ONLY && !new RegExp(process.env.ONLY).test(name)) return; // ONLY=regex runs a subset
+  try { await fn(); passed++; console.log('  ✅', name); } catch (e) { failed++; console.log('  ❌', name, '\n     ', process.env.ONLY ? String(e?.message).slice(0, 1500) : e?.stack?.split('\n').slice(0, 4).join('\n      ')); }
 }
 
 if (!fs.existsSync(path.join(FIX, 'ai_like.mp4'))) {
@@ -584,11 +585,10 @@ await test('MODEL PICKER: list with status + abilities; choosing NVIDIA Omni sen
     await page.goto(URL_DL);
     await page.waitForSelector('#builtinPicker:not([hidden]) #builtinSelect option[value^="nvidia:"]', { timeout: 20000, state: 'attached' });
     const opts = await page.locator('#builtinSelect option').allTextContents();
-    assert.ok(opts[0].includes('自動選擇'), opts.join('|'));
-    assert.ok(opts.some(o => /gemini-4-neon/.test(o) && /🎞/.test(o)), 'gemini listed as video');
-    assert.ok(opts.some(o => /super-vl/.test(o) && /📷/.test(o) && /可用/.test(o)), 'nvidia super listed as stills + ok');
-    assert.ok(opts.some(o => /omni/.test(o) && /🎞/.test(o)), 'omni listed as video-capable');
-    assert.match(await page.textContent('#builtinDesc'), /① Gemini.*② NVIDIA Omni.*③ NVIDIA Super VL/);
+    assert.match(opts[0], /⭐ 推薦（預設）/, opts.join('|'));
+    assert.ok(opts.some(o => /gemini/.test(o) && /🎞/.test(o)), 'a working gemini model listed as video');
+    assert.ok(opts.some(o => /super-vl/.test(o) && /📷/.test(o)), 'nvidia super listed as stills');
+    assert.ok(opts.some(o => /omni/.test(o) && /🎞/.test(o)), 'omni listed as (maybe) video-capable');
     await page.selectOption('#builtinSelect', 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
     assert.match(await page.textContent('#builtinDesc'), /只看截圖.*最多 12 張/);
     assert.match(await page.textContent('#builtinDesc'), /最強的開源視覺模型/);
@@ -604,6 +604,55 @@ await test('MODEL PICKER: list with status + abilities; choosing NVIDIA Omni sen
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('truthlens.settings.v1')).builtinChoice);
     assert.equal(saved, 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+await test('RECOMMENDED: two recommended models run side by side; fallback when both fail', async () => {
+  const { ctx, page, errors } = await newPage();
+  const calls = [];
+  let failRecommended = false;
+  try {
+    await page.route(URL_DL + 'api/health', async (route) => {
+      const res = await route.fetch(); const j = await res.json();
+      j.ai.choices = [
+        { provider: 'gemini', model: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest', video: true, audio: true, status: 'ok' },
+        { provider: 'gemini', model: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', video: true, audio: true, status: 'ok' },
+        { provider: 'gemini', model: 'gemini-4-neon', label: 'Gemini 4 Neon', video: true, audio: true, status: 'quota' },
+        { provider: 'gemini', model: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', video: true, audio: true, status: 'busy' },
+        { provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', label: 'NVIDIA · super-vl', video: false, status: 'ok', maxImages: 12 },
+      ];
+      route.fulfill({ json: j });
+    });
+    await page.route(URL_DL + 'api/ai', async (route) => {
+      const b = route.request().postDataJSON();
+      calls.push({ model: b.model, only: b.only, provider: b.provider });
+      if (failRecommended && b.only) return route.fulfill({ status: 429, json: { error: 'AI_QUOTA', detail: `${b.model}: quota` } });
+      const verdict = b.model === 'gemini-3.1-flash-lite' ? { ai_probability: 90, verdict: 'ai_generated' } : { ai_probability: 80, verdict: 'ai_generated' };
+      route.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify({ ...MEDIA_FAKE, ...verdict }) }] } }], _truthlens: { model: b.model || 'gemini-4-hydrogen', nativeVideo: true, images: 6 } } });
+    });
+    await page.goto(URL_DL);
+    await page.waitForSelector('#builtinPicker:not([hidden])');
+    const opts = await page.locator('#builtinSelect option').allTextContents();
+    assert.match(opts[0], /推薦（預設）：Gemini Flash-Lite Latest \+ Gemini 3\.1 Flash Lite/);
+    assert.ok(!opts.some(o => /Neon|3\.8 Flash/.test(o)), 'quota / busy models hidden: ' + opts.join('|'));
+    assert.ok(opts.some(o => /super-vl.*只看截圖/.test(o)), 'other working model listed');
+    await page.setInputFiles('#fileInput', path.join(FIX, 'clip.webm'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+    assert.equal(await page.locator('.model-card:not(.err)').count(), 2);
+    assert.deepEqual(calls.map(c => c.model).sort(), ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest'], JSON.stringify(calls));
+    assert.ok(calls.every(c => c.only === true && c.provider === 'gemini'));
+    assert.match(await page.textContent('.verdict-card'), /85%/, 'average of 80 and 90');
+    // Both recommended fail → one automatic call
+    calls.length = 0; failRecommended = true;
+    await page.click('[data-act=new]');
+    await page.setInputFiles('#fileInput', path.join(FIX, 'clip.webm'));
+    await page.click('#runBtn');
+    await page.waitForSelector('#report:not([hidden]) .verdict-label', { timeout: 60000 });
+    assert.equal(calls.length, 3, JSON.stringify(calls));
+    assert.ok(!calls[2].only && !calls[2].model, 'fallback call is automatic');
+    assert.match(await page.textContent('.model-card'), /推薦的兩個模型這次都不能用/);
+    assert.deepEqual(errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await ctx.close(); }
 });
 

@@ -9,7 +9,7 @@ import {
 } from './prompt.js';
 import { renderReport, toMarkdown, download, factsRows, esc } from './report.js';
 import { loadSettings, saveSettings, isConfigured, saveReport, listReports, getReport, deleteReport, clearReports } from './store.js';
-import { DEFAULT_FETCHER_URL, APP_VERSION } from './config.js';
+import { DEFAULT_FETCHER_URL, APP_VERSION, RECOMMENDED_MODELS } from './config.js';
 import { analyzePostText, analyzeTextLocal, verifyLinks } from './heuristics.js';
 import { extractUrl, platformOf, youtubeId, isDirectMedia, fetcherHealth, fetchViaService, fetchDirect, youtubeThumb, canonicalYoutube, LinkError } from './link.js';
 
@@ -62,21 +62,45 @@ function toast(msg, ms = 3200) {
 function builtinAvailable() { return !!(state.fetcher?.ai && state.fetcher.ok); }
 
 function configuredIds() {
-  return Object.keys(PROVIDERS).filter(id => id === 'builtin' ? builtinAvailable() : isConfigured(id, settings.providers[id]));
+  return Object.keys(PROVIDERS).filter(id => id === 'builtin2' ? false : id === 'builtin' ? builtinAvailable() : isConfigured(id, settings.providers[id]));
 }
 
 function ownKeyIds() { return configuredIds().filter(id => id !== 'builtin'); }
 
+function isBuiltin(id) { return id === 'builtin' || id === 'builtin2'; }
+function builtinChoice() {
+  const c = settings.builtinChoice || 'recommended';
+  return c === 'auto' ? 'recommended' : c;
+}
+/** Recommended models the server can use right now. */
+function recommendedAvailable() {
+  const choices = state.fetcher?.ai?.choices || [];
+  return RECOMMENDED_MODELS.filter(m => { const c = choices.find(x => x.provider === 'gemini' && x.model === m); return !c || !['unavailable'].includes(c.status); })
+    .filter(m => !choices.length || choices.some(x => x.model === m));
+}
+/** In recommended mode the built-in AI runs once per recommended model (cross-check). */
+function expandBuiltin(ids) {
+  state.builtinPins = null;
+  if (!ids.includes('builtin') || builtinChoice() !== 'recommended') return ids;
+  const rec = recommendedAvailable();
+  if (!rec.length) return ids;
+  state.builtinPins = { builtin: rec[0], ...(rec[1] ? { builtin2: rec[1] } : {}) };
+  return ids.flatMap(id => (id === 'builtin' ? Object.keys(state.builtinPins) : [id]));
+}
+
 function providerCfg(id) {
-  if (id === 'builtin') {
-    const [prov, ...rest] = (settings.builtinChoice || 'auto').split(':');
-    const pick = prov && prov !== 'auto' ? { provider: prov, model: rest.join(':') } : {};
-    return { proxy: { base: state.fetcher.base, token: state.fetcher.token, fileId: state.link?.fileId || null, ...pick }, model: pick.model || state.fetcher.ai?.model || '' };
+  if (isBuiltin(id)) {
+    const base = { base: state.fetcher.base, token: state.fetcher.token, fileId: state.link?.fileId || null };
+    if (state.builtinPins?.[id]) return { proxy: { ...base, provider: 'gemini', model: state.builtinPins[id], only: true }, model: state.builtinPins[id] };
+    const ch = builtinChoice();
+    const [prov, ...rest] = ch.split(':');
+    const pick = ch !== 'recommended' && prov ? { provider: prov, model: rest.join(':') } : {};
+    return { proxy: { ...base, ...pick }, model: pick.model || state.fetcher.ai?.model || '' };
   }
   return settings.providers[id];
 }
 
-const isNative = (id) => !!PROVIDERS[id].nativeVideo;
+function isNative(id) { return !!PROVIDERS[id].nativeVideo; }
 
 /* ------------------------------ Model chips ------------------------------ */
 
@@ -89,7 +113,7 @@ function renderChips() {
   settings.selected = settings.selected.filter(id => ids.includes(id) || id === 'builtin');
   if (!settings.selected.some(id => ids.includes(id))) settings.selected = [...new Set([...settings.selected, ...ids.filter(id => id !== 'builtin' || !settings.builtinOff)])];
   $('#setupBanner').hidden = ids.length > 0;
-  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => id !== 'builtin' || builtinAvailable()).map(([id, p]) => {
+  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => id !== 'builtin2' && (id !== 'builtin' || builtinAvailable())).map(([id, p]) => {
     const cfg = providerCfg(id) || {};
     const ok = ids.includes(id);
     if (id === 'builtin') {
@@ -131,19 +155,21 @@ function renderBuiltinPicker() {
   box.hidden = !show;
   if (!show) return;
   const choices = state.fetcher.ai?.choices || [];
-  const cur = settings.builtinChoice || 'auto';
+  const cur = builtinChoice();
   const opt = (v, txt) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(txt)}</option>`;
-  const groups = {};
-  for (const c of choices) (groups[c.provider] = groups[c.provider] || []).push(c);
-  const gName = { gemini: 'Google Gemini', nvidia: 'NVIDIA NIM', openrouter: 'OpenRouter', zai: 'Z.ai GLM', groq: 'Groq', cohere: 'Cohere' };
-  $('#builtinSelect').innerHTML = opt('auto', t('choiceAuto')) + Object.entries(groups).map(([g, list]) =>
-    `<optgroup label="${esc(gName[g] || g)}">${list.map(c => opt(`${c.provider}:${c.model}`, `${STATUS_ICON[c.status] || ''} ${c.label} — ${c.video === true ? '🎞' : c.video === 'maybe' ? '🎞?' : '📷'} ${t('st_' + c.status)}`)).join('')}</optgroup>`).join('');
-  if (![...$('#builtinSelect').options].some(o => o.value === cur)) $('#builtinSelect').value = 'auto';
+  // Other models: only ones that currently work (no out-of-quota / overloaded / unavailable ones).
+  const others = choices.filter(c => c.status === 'ok' && !(c.provider === 'gemini' && RECOMMENDED_MODELS.includes(c.model)));
+  const rec = recommendedAvailable();
+  const recNames = rec.map(m => choices.find(c => c.model === m)?.label || m).join(' + ');
+  const tag = (c) => (c.video === true ? '🎞 ' + t('tagVideo') : c.video === 'maybe' ? '🎞? ' + t('tagVideoMaybe') : '📷 ' + t('tagStills'));
+  $('#builtinSelect').innerHTML = opt('recommended', `⭐ ${t('choiceRecommended')}：${recNames || t('choiceAutoShort')}`) +
+    (others.length ? `<optgroup label="${esc(t('otherModels'))}">${others.map(c => opt(`${c.provider}:${c.model}`, `${c.label} — ${tag(c)}`)).join('')}</optgroup>` : '');
+  if (![...$('#builtinSelect').options].some(o => o.value === cur)) $('#builtinSelect').value = 'recommended';
   const sel = $('#builtinSelect').value;
   const c = choices.find(x => `${x.provider}:${x.model}` === sel);
   $('#builtinDesc').innerHTML = c
-    ? `<span class="cap">${esc(choiceCaps(c))}</span>${choiceNote(c) ? `<span class="cap">💡 ${esc(choiceNote(c))}</span>` : ''}<span class="cap">${STATUS_ICON[c.status] || ''} ${esc(t('stLong_' + c.status))}</span>`
-    : `<span class="cap">${esc(t('choiceAutoDesc'))}</span>`;
+    ? `<span class="cap">${esc(choiceCaps(c))}</span>${choiceNote(c) ? `<span class="cap">💡 ${esc(choiceNote(c))}</span>` : ''}`
+    : `<span class="cap">${esc(rec.length ? t('choiceRecommendedDesc', { m: recNames }) : t('choiceAutoDesc'))}</span>`;
 }
 
 /* ------------------------------ Events ------------------------------ */
@@ -557,7 +583,7 @@ async function run() {
   linkStepDone = null;
   try {
     await wakeServer();
-    const ids = configuredIds().filter(id => settings.selected.includes(id));
+    const ids = expandBuiltin(configuredIds().filter(id => settings.selected.includes(id)));
     const rep = state.mode === 'media' ? await runMedia(ids) : await runText(ids);
     if (rep && state.link) rep.source = { url: state.link.url, platform: state.link.platform.name, icon: state.link.platform.icon, info: state.link.info || null };
     if (!rep) return;
@@ -591,7 +617,7 @@ async function runFollowup(question) {
   if (!rep || !lr || lr.reportId !== rep.id) { toast(t('followupNoFile')); return; }
   if (!question) { toast(t('needQuestion')); $('#followupText')?.focus(); return; }
   const prevOk = rep.results.filter(r => r.ok);
-  const ids = [...new Set(prevOk.map(r => r.providerId))].filter(id => configuredIds().includes(id));
+  const ids = [...new Set(prevOk.map(r => r.providerId))].filter(id => configuredIds().includes(id) || (id === 'builtin2' && builtinAvailable()));
   if (!ids.length) { toast(t('err_AI_DISABLED') || t('needModelForLink')); return; }
   state.busy = true;
   state.abort = new AbortController();
@@ -675,7 +701,10 @@ async function wakeServer() {
   if (state.abort?.signal.aborted) throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
 }
 
-function providerLabel(id) { return id === 'builtin' ? `✨ ${t('builtinName')}` : `${PROVIDERS[id].icon} ${PROVIDERS[id].name}`; }
+function providerLabel(id) {
+  if (isBuiltin(id)) return `✨ ${t('builtinName')}${state.builtinPins?.[id] ? ` (${state.builtinPins[id]})` : ''}`;
+  return `${PROVIDERS[id].icon} ${PROVIDERS[id].name}`;
+}
 
 async function runProviders(ids, buildReq, normalize) {
   const signal = state.abort.signal;
@@ -689,15 +718,34 @@ async function runProviders(ids, buildReq, normalize) {
       step('p_' + id, 'done', `${(out.ms / 1000).toFixed(1)}s`);
       let note = '';
       if (out.note) note = t('nativeFallbackNote');
-      if (id === 'builtin' && out.skipped?.length && cfg.proxy?.model) note = t('choiceSkipped', { m: cfg.proxy.model, why: out.skipped[0].replace(/^[^:]+:\s*/, '').slice(0, 120) });
-      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, imagesUsed: out.imagesUsed ?? (req.images || []).length, sources: out.sources || [], note };
+      if (isBuiltin(id) && out.skipped?.length && cfg.proxy?.model) note = t('choiceSkipped', { m: cfg.proxy.model, why: out.skipped[0].replace(/^[^:]+:\s*/, '').slice(0, 120) });
+      return { providerId: id, providerName: isBuiltin(id) ? t('builtinName') : PROVIDERS[id].name, model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, imagesUsed: out.imagesUsed ?? (req.images || []).length, sources: out.sources || [], note };
     } catch (e) {
       if (e?.code === 'ABORTED') throw e;
       step('p_' + id, 'fail', e.code || '');
-      return { providerId: id, providerName: id === 'builtin' ? t('builtinName') : PROVIDERS[id].name, model: cfg.model, ok: false, errorText: errorText(e) };
+      return { providerId: id, providerName: isBuiltin(id) ? t('builtinName') : PROVIDERS[id].name, model: cfg.model, ok: false, errorText: errorText(e) };
     }
   });
-  return Promise.all(tasks);
+  let results = await Promise.all(tasks);
+  // Both recommended models unavailable this time → let the server pick any working model.
+  const pinned = results.filter(r => isBuiltin(r.providerId) && state.builtinPins?.[r.providerId]);
+  if (pinned.length && pinned.every(r => !r.ok)) {
+    const why = pinned.map(r => `${r.model}: ${r.errorText}`).join('；').slice(0, 200);
+    const pins = state.builtinPins;
+    state.builtinPins = null;
+    step('p_builtin', 'active', t('recFallbackStep'));
+    try {
+      const req = buildReq('builtin');
+      const out = await analyzeWith('builtin', providerCfg('builtin'), req, signal);
+      step('p_builtin', 'done', `${(out.ms / 1000).toFixed(1)}s`);
+      const fb = { providerId: 'builtin', providerName: t('builtinName'), model: out.model, ok: true, result: normalize(out.json), ms: out.ms, nativeVideo: !!out.nativeVideo, imagesUsed: out.imagesUsed ?? (req.images || []).length, sources: out.sources || [], note: t('recBothFailed', { why }) };
+      results = [...results.filter(r => !isBuiltin(r.providerId)), fb];
+    } catch (e) {
+      if (e?.code === 'ABORTED') throw e;
+      step('p_builtin', 'fail', e.code || '');
+    } finally { state.builtinPins = pins; }
+  }
+  return results;
 }
 
 async function resolveLink(ids) {
@@ -937,7 +985,7 @@ async function runMediaFile(ids) {
   const results = await runProviders(ids, (id) => {
     const supportsSearch = PROVIDERS[id].search && settings.search;
     if (!images.length && !(isNative(id) && nativeGemini)) throw Object.assign(new Error('no frames'), { code: 'DECODE' });
-    if (id === 'builtin' && nativeGemini && kind === 'video') {
+    if (isBuiltin(id) && nativeGemini && kind === 'video') {
       // All stills go to the server: models that can't watch the video use them; the server trims them for Gemini.
       return { system, user, userNative, schema: MEDIA_SCHEMA, images: allImages, videoFile: file, search: supportsSearch };
     }
@@ -1116,7 +1164,7 @@ $('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox'
 
 function buildProviderForms() {
   const box = $('#providerForms');
-  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => id !== 'builtin').map(([id, p]) => {
+  box.innerHTML = Object.entries(PROVIDERS).filter(([id]) => !isBuiltin(id)).map(([id, p]) => {
     const c = settings.providers[id];
     return `<div class="prov" data-id="${id}">
       <div class="prov-head">
